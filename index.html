@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5">
+<title>Gastos compartidos</title>
+<meta name="description" content="Reparte gastos de grupo y divide los tickets artículo por artículo.">
+<meta name="theme-color" content="#5B4DF5">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Gastos">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icono.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icono.svg">
+<link rel="stylesheet" href="css/estilo.css">
+</head>
+<body>
+
+<div id="app">
+  <div id="vista"></div>
+</div>
+
+<nav class="pestanas" id="pestanas" hidden>
+  <button class="pestana" data-ruta="#/grupos"><span class="ico">👛</span><span>Grupos</span></button>
+  <button class="pestana" data-ruta="#/actividad"><span class="ico">🔔</span><span>Actividad</span></button>
+  <button class="pestana" data-ruta="#/ajustes"><span class="ico">⚙️</span><span>Ajustes</span></button>
+</nav>
+
+<div id="modales"></div>
+<div id="brindis"></div>
+
+<!-- Base -->
+<script src="js/util.js"></script>
+<script src="js/calculo.js"></script>
+<script src="js/categorias.js"></script>
+<script src="js/divisas.js"></script>
+<script src="js/modelo.js"></script>
+<script src="js/estado.js"></script>
+<script src="js/ui.js"></script>
+
+<!-- Escáner de tickets -->
+<script src="js/alcohol.js"></script>
+<script src="js/parser-ticket.js"></script>
+<script src="js/ocr.js"></script>
+
+<!-- Compartir -->
+<script src="js/qr.js"></script>
+<script src="js/compartir.js"></script>
+
+<!-- Vistas -->
+<script src="js/vistas/grupos.js"></script>
+<script src="js/vistas/grupo.js"></script>
+<script src="js/vistas/gasto.js"></script>
+<script src="js/vistas/escaner.js"></script>
+<script src="js/vistas/balances.js"></script>
+<script src="js/vistas/estadisticas.js"></script>
+<script src="js/vistas/actividad.js"></script>
+<script src="js/vistas/ajustes.js"></script>
+
+<script src="js/app.js"></script>
+</body>
+</html>

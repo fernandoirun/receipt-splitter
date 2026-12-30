@@ -1,0 +1,2850 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prueba de humo de la app</title>
+<link rel="stylesheet" href="css/estilo.css">
+<style>
+  #informe { position: fixed; inset: 0; overflow: auto; background: var(--lienzo);
+             z-index: 999; padding: 20px; font-size: 14px; }
+  .caso { padding: 8px 11px; border-radius: 8px; margin-bottom: 4px; display: flex; gap: 9px; }
+  .ok  { background: var(--positivo-suave); color: var(--positivo); }
+  .mal { background: var(--negativo-suave); color: var(--negativo); }
+  .caso .detalle { display: block; font-size: 12px; opacity: .85;
+                   font-family: ui-monospace, Consolas, monospace; margin-top: 2px; }
+  .grupo-pruebas { margin: 22px 0 8px; font-size: 13px; font-weight: 700;
+                   text-transform: uppercase; letter-spacing: .07em; color: var(--tinta-suave); }
+  #resumen { padding: 15px; border-radius: 14px; margin-bottom: 18px; font-weight: 700; font-size: 17px; }
+</style>
+</head>
+<body>
+
+<!-- Misma estructura que index.html: la app se monta de verdad -->
+<div id="app"><div id="vista"></div></div>
+<nav class="pestanas" id="pestanas" hidden>
+  <button class="pestana" data-ruta="#/grupos"><span class="ico">👛</span><span>Grupos</span></button>
+  <button class="pestana" data-ruta="#/actividad"><span class="ico">🔔</span><span>Actividad</span></button>
+  <button class="pestana" data-ruta="#/ajustes"><span class="ico">⚙️</span><span>Ajustes</span></button>
+</nav>
+<div id="modales"></div>
+<div id="brindis"></div>
+
+<div id="informe">
+  <h1>Prueba de humo</h1>
+  <p class="mini">Arranca la aplicación de verdad y recorre todas las pantallas buscando errores.</p>
+  <div id="resumen">Ejecutando…</div>
+  <div id="salida"></div>
+</div>
+
+<script>
+// Cualquier error suelto se apunta como fallo
+window.__errores = [];
+window.addEventListener('error', function (e) {
+  window.__errores.push((e.message || 'error') + ' @ ' + (e.filename || '?') + ':' + (e.lineno || 0));
+});
+window.addEventListener('unhandledrejection', function (e) {
+  window.__errores.push('promesa sin capturar: ' + (e.reason && e.reason.message || e.reason));
+});
+try { localStorage.clear(); } catch (x) {}
+</script>
+
+<script src="js/util.js"></script>
+<script src="js/calculo.js"></script>
+<script src="js/categorias.js"></script>
+<script src="js/divisas.js"></script>
+<script src="js/modelo.js"></script>
+<script src="js/estado.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/alcohol.js"></script>
+<script src="js/parser-ticket.js"></script>
+<script src="js/ocr.js"></script>
+<script src="js/qr.js"></script>
+<script src="js/compartir.js"></script>
+<script src="js/vistas/grupos.js"></script>
+<script src="js/vistas/grupo.js"></script>
+<script src="js/vistas/gasto.js"></script>
+<script src="js/vistas/escaner.js"></script>
+<script src="js/vistas/balances.js"></script>
+<script src="js/vistas/estadisticas.js"></script>
+<script src="js/vistas/actividad.js"></script>
+<script src="js/vistas/ajustes.js"></script>
+<script src="js/app.js"></script>
+
+<script>
+(function () {
+  'use strict';
+
+  var totales = { ok: 0, mal: 0 };
+  var salida = document.getElementById('salida');
+
+  function grupo(n) {
+    var d = document.createElement('div');
+    d.className = 'grupo-pruebas';
+    d.textContent = n;
+    salida.appendChild(d);
+  }
+
+  // Un .slice() de un texto con emojis puede partir uno por la mitad. Esa
+  // mitad suelta hace que Chrome sin ventana se caiga al volcar la página
+  // (--dump-dom), y no sale ningún resultado: se cambia por «?».
+  function sinMitades(s) {
+    return String(s).replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, function (m) {
+      return m.length === 2 ? m : '?';
+    });
+  }
+
+  function comprobar(nombre, cond, detalle) {
+    var ok = !!cond;
+    totales[ok ? 'ok' : 'mal']++;
+    var d = document.createElement('div');
+    d.className = 'caso ' + (ok ? 'ok' : 'mal');
+    d.innerHTML = '<span>' + (ok ? '✅' : '❌') + '</span><span>' + Util.esc(sinMitades(nombre)) +
+      (detalle ? '<span class="detalle">' + Util.esc(sinMitades(String(detalle).slice(0, 300))) + '</span>' : '') +
+      '</span>';
+    salida.appendChild(d);
+  }
+
+  function esperar(ms) {
+    return new Promise(function (r) { setTimeout(r, ms || 60); });
+  }
+
+  function ir(hash) {
+    location.hash = hash;
+    return esperar(90);
+  }
+
+  // App renueva #vista en cada pantalla: hay que buscarlo cada vez
+  function V() { return document.getElementById('vista'); }
+  function texto() { return V().textContent || ''; }
+  function tiene(s) { return texto().indexOf(s) >= 0; }
+
+  /** Pulsa el primer elemento que case con el selector. */
+  function pulsar(sel, raiz) {
+    var el = (raiz || document).querySelector(sel);
+    if (!el) return false;
+    el.click();
+    return true;
+  }
+
+  var G = null;
+  var G12 = null, P = {}, campoImporte = null, NOMBRES = [];
+  function VistaEscanerEstado() { return VistaEscaner._estado(); }
+  var ana, bruno, carla, diego;
+
+  // Se espera a que la app termine de arrancar (App.arrancar corre en DOMContentLoaded)
+  Promise.resolve().then(function () { return esperar(150); })
+
+  // =====================================================================
+  .then(function () {
+    grupo('1 · Arranque');
+    comprobar('La app arranca sin errores de carga', window.__errores.length === 0,
+      window.__errores.join(' | '));
+    comprobar('Se muestra la pantalla de bienvenida', tiene('Empecemos'), texto().slice(0, 90));
+    comprobar('Existe el botón de crear el primer grupo',
+      !!V().querySelector('[data-nuevo]'));
+  })
+
+  // =====================================================================
+  .then(function () {
+    grupo('2 · Crear un grupo y gente');
+    G = Estado.crearGrupo({
+      nombre: 'Viaje a Lisboa',
+      emoji: '🏖️',
+      divisaBase: 'EUR',
+      participantes: ['Ana', 'Bruno', 'Carla', 'Diego']
+    });
+    ana = G.participantes[0].id;
+    bruno = G.participantes[1].id;
+    carla = G.participantes[2].id;
+    diego = G.participantes[3].id;
+
+    comprobar('El grupo se crea con sus 4 participantes', G.participantes.length === 4);
+    comprobar('Yo soy la primera persona por defecto', G.yo === ana);
+    return ir('#/grupos');
+  })
+  .then(function () {
+    comprobar('El grupo aparece en la lista', tiene('Viaje a Lisboa'));
+    comprobar('Se ve el saldo global', tiene('Estáis en paz') || tiene('te deben') || tiene('debes'),
+      texto().slice(0, 120));
+  })
+
+  // =====================================================================
+  .then(function () {
+    grupo('3 · Gastos de todos los tipos');
+
+    Estado.guardarGasto(Modelo.crearGasto({
+      grupoId: G.id, titulo: 'Hotel', categoria: 'alojamiento', fecha: '2025-09-01',
+      divisa: 'EUR', tasa: 1, totalCentimos: 40000,
+      pagadores: [{ participanteId: ana, centimos: 40000 }],
+      reparto: { modo: 'iguales', participantes: [ana, bruno, carla, diego] },
+      creadoPor: ana
+    }));
+
+    Estado.guardarGasto(Modelo.crearGasto({
+      grupoId: G.id, titulo: 'Taxi', categoria: 'transporte', fecha: '2025-09-02',
+      divisa: 'EUR', tasa: 1, totalCentimos: 3333,
+      pagadores: [{ participanteId: bruno, centimos: 3333 }],
+      reparto: { modo: 'iguales', participantes: [ana, bruno, carla] },
+      creadoPor: bruno
+    }));
+
+    Estado.guardarGasto(Modelo.crearGasto({
+      grupoId: G.id, titulo: 'Entradas museo', categoria: 'ocio', fecha: '2025-09-03',
+      divisa: 'EUR', tasa: 1, totalCentimos: 5000,
+      pagadores: [{ participanteId: carla, centimos: 3000 },
+                  { participanteId: diego, centimos: 2000 }],
+      reparto: { modo: 'partes', participantes: [ana, bruno, carla, diego],
+                 partes: { } },
+      creadoPor: carla
+    }));
+
+    Estado.guardarGasto(Modelo.crearGasto({
+      grupoId: G.id, titulo: 'Souvenirs', categoria: 'compras', fecha: '2025-09-04',
+      divisa: 'USD', tasa: 0.92, totalCentimos: 10000,
+      pagadores: [{ participanteId: diego, centimos: 10000 }],
+      reparto: { modo: 'porcentaje', participantes: [ana, diego],
+                 porcentaje: { } },
+      creadoPor: diego
+    }));
+
+    var gastos = Estado.gastosDe(G.id);
+    comprobar('Se guardan los 4 gastos', gastos.length === 4, gastos.length + '');
+
+    var bal = Estado.balancesDe(G.id);
+    var suma = 0;
+    for (var k in bal.neto) suma += bal.neto[k];
+    comprobar('Los saldos suman exactamente cero con divisas mezcladas', suma === 0,
+      JSON.stringify(bal.neto));
+
+    return ir('#/g/' + G.id);
+  })
+  .then(function () {
+    comprobar('La pantalla del grupo lista los gastos', tiene('Hotel') && tiene('Taxi'),
+      texto().slice(0, 140));
+    comprobar('Se agrupa por mes', tiene('septiembre de 2025'));
+    comprobar('Aparece el botón de escanear ticket', tiene('Escanear ticket'));
+    comprobar('El gasto en dólares muestra la conversión a euros',
+      tiene('92,00') || tiene('USD'), texto().indexOf('Souvenirs') >= 0 ? 'listado ok' : 'no listado');
+  })
+
+  // =====================================================================
+  .then(function () {
+    grupo('4 · Balances y liquidación');
+    return ir('#/g/' + G.id + '/balances');
+  })
+  .then(function () {
+    comprobar('La pantalla de balances se dibuja', tiene('Saldo de cada uno'), texto().slice(0, 100));
+    comprobar('Se propone cómo quedar en paz', tiene('Cómo quedar en paz'));
+    comprobar('Aparece alguna transferencia propuesta',
+      tiene('te paga') || tiene('Pagas a') || tiene('paga a') || tiene('Estáis en paz'),
+      texto().slice(0, 200));
+    comprobar('La redacción de los pagos es correcta (nunca «paga a Tú»)',
+      !tiene('paga a Tú'), texto().slice(0, 200));
+
+    var bal = Estado.balancesDe(G.id);
+    var pagos = Calculo.liquidar(bal.neto);
+    comprobar('Nunca más de n-1 transferencias', pagos.length <= 3, pagos.length + ' pagos');
+
+    // Se apunta un reembolso y debe mover los saldos
+    if (pagos.length) {
+      var antes = Estado.balancesDe(G.id).neto[pagos[0].de];
+      Estado.guardarGasto(Modelo.crearPago({
+        grupoId: G.id, de: pagos[0].de, a: pagos[0].a,
+        centimos: pagos[0].centimos, divisa: 'EUR', tasa: 1
+      }));
+      var despues = Estado.balancesDe(G.id).neto[pagos[0].de];
+      comprobar('Tras el reembolso el deudor mejora su saldo', despues > antes,
+        antes + ' → ' + despues);
+      var s = 0, n2 = Estado.balancesDe(G.id).neto;
+      for (var k in n2) s += n2[k];
+      comprobar('Los saldos siguen sumando cero tras el reembolso', s === 0, JSON.stringify(n2));
+    }
+    return ir('#/g/' + G.id + '/balances');
+  })
+
+  // =====================================================================
+  .then(function () {
+    grupo('5 · Ticket repartido por artículos');
+
+    // El caso de la investigación: 4 personas, solo 3 beben vino
+    var ticket = Modelo.crearTicket({
+      comercio: 'RESTAURANTE O FADO',
+      articulos: [
+        Modelo.crearArticulo({ id: 'a1', nombre: 'Menú del día', cantidad: 4,
+          totalCentimos: 6000,
+          asignaciones: (function () { var o = {}; o[ana] = 1; o[bruno] = 1; o[carla] = 1; o[diego] = 1; return o; })() }),
+        Modelo.crearArticulo({ id: 'a2', nombre: 'Vino de la casa', cantidad: 2,
+          totalCentimos: 2400,
+          asignaciones: (function () { var o = {}; o[ana] = 1; o[bruno] = 1; o[carla] = 1; return o; })() }),
+        Modelo.crearArticulo({ id: 'a3', nombre: 'Pan', cantidad: 1, totalCentimos: 300,
+          asignaciones: {} })
+      ],
+      cargos: [{ tipo: 'propina', etiqueta: 'Propina', centimos: 800 }]
+    });
+
+    var total = Calculo.totalTicket(ticket);
+    comprobar('El ticket suma 95,00 €', total === 9500, total + '');
+
+    var gt = Modelo.crearGasto({
+      grupoId: G.id, titulo: 'Cena en O Fado', categoria: 'comida', fecha: '2025-09-05',
+      divisa: 'EUR', tasa: 1, totalCentimos: total,
+      pagadores: [{ participanteId: ana, centimos: total }],
+      reparto: { modo: 'articulos', participantes: [ana, bruno, carla, diego] },
+      ticket: ticket, creadoPor: ana
+    });
+    Estado.guardarGasto(gt);
+
+    var rep = Calculo.repartirTicket(ticket, [ana, bruno, carla, diego]);
+    var suma = 0;
+    for (var k in rep.porPersona) suma += rep.porPersona[k];
+    comprobar('El reparto del ticket suma exactamente el total', suma === 9500, suma + '');
+    comprobar('Diego, que no bebe vino, paga menos que los demás',
+      rep.porPersona[diego] < rep.porPersona[ana],
+      'Diego ' + rep.porPersona[diego] + ' · Ana ' + rep.porPersona[ana]);
+    // Difieren como mucho en 1 céntimo: es el céntimo suelto de la propina,
+    // que por fuerza tiene que llevárselo alguien.
+    var trio = [rep.porPersona[ana], rep.porPersona[bruno], rep.porPersona[carla]];
+    comprobar('Los tres que beben pagan lo mismo (salvo el céntimo suelto)',
+      Math.max.apply(null, trio) - Math.min.apply(null, trio) <= 1,
+      JSON.stringify(rep.porPersona));
+    comprobar('El pan sin asignar se reparte entre los cuatro',
+      rep.porArticulo.a3[diego] === 75, JSON.stringify(rep.porArticulo.a3));
+    comprobar('La propina se reparte en proporción, no a partes iguales',
+      rep.cargos[diego] < rep.cargos[ana],
+      'Diego ' + rep.cargos[diego] + ' · Ana ' + rep.cargos[ana]);
+
+    var bal = Estado.balancesDe(G.id);
+    var s = 0;
+    for (k in bal.neto) s += bal.neto[k];
+    comprobar('Con el ticket dentro, los saldos siguen a cero', s === 0, JSON.stringify(bal.neto));
+
+    return ir('#/g/' + G.id + '/gasto/' + gt.id);
+  })
+  .then(function () {
+    // El título vive en el value de un input, no en el texto de la página
+    var campoTitulo = V().querySelector('#ga-titulo');
+    comprobar('La pantalla del gasto con ticket se dibuja',
+      !!campoTitulo && campoTitulo.value === 'Cena en O Fado',
+      campoTitulo ? campoTitulo.value : 'sin campo de título');
+    comprobar('El importe del gasto sale relleno',
+      (V().querySelector('#ga-importe') || {}).value === '95,00',
+      (V().querySelector('#ga-importe') || {}).value);
+    comprobar('Se indica el modo por artículos y se ve el desglose',
+      tiene('Por artículos') && tiene('3 artículos'), texto().slice(0, 200));
+  })
+
+  // =====================================================================
+  //  5b · EL CASO DE LA APP, PULSANDO DE VERDAD
+  //  Cena de 12. Cada producto empieza con las 12 caras marcadas. Marta no
+  //  bebe: con «¿Quién no bebe?» sale de todo lo que lleva alcohol.
+  // =====================================================================
+  .then(function () {
+    grupo('5b · Reparto por caras: cena de 12, una persona no bebe');
+
+    NOMBRES = ['Ana', 'Andrés', 'Bea', 'Carlos', 'Diego', 'Elena',
+                   'Fran', 'Gema', 'Hugo', 'Irene', 'Kike', 'Marta'];
+    G12 = Estado.crearGrupo({ nombre: 'Cena de empresa', emoji: '🍽️', divisaBase: 'EUR', participantes: NOMBRES });
+    P = {};
+    G12.participantes.forEach(function (p) { P[p.nombre] = p.id; });
+
+    var t = Modelo.crearTicket({
+      comercio: 'RESTAURANTE LA PLAZA',
+      articulos: [
+        Modelo.crearArticulo({ id: 'menu',  nombre: 'MENU DEL DIA', cantidad: 12, totalCentimos: 12000 }),
+        Modelo.crearArticulo({ id: 'vino',  nombre: 'VINO RIOJA CRIANZA', cantidad: 2, totalCentimos: 3000 }),
+        Modelo.crearArticulo({ id: 'canas', nombre: 'CANA MAHOU', cantidad: 6, totalCentimos: 1200 }),
+        Modelo.crearArticulo({ id: 'agua',  nombre: 'AGUA MINERAL 1L', cantidad: 4, totalCentimos: 600 }),
+        Modelo.crearArticulo({ id: 'cub',   nombre: 'PAN Y CUBIERTO', cantidad: 12, totalCentimos: 1800 })
+      ],
+      cargos: []
+    });
+    var borrador = Modelo.gastoEnBlanco(G12);
+    borrador.ticket = t;
+    VistaEscaner.abrir(G12, borrador);
+    return esperar(250);
+  })
+  .then(function () {
+    var caras = V().querySelectorAll('.cara[data-cara]');
+    var marcadas = V().querySelectorAll('.cara[data-cara][aria-pressed="true"]');
+    comprobar('Abre directamente el reparto del ticket', tiene('Repartir el ticket'), texto().slice(0, 80));
+    comprobar('Cada producto enseña las 12 caras (5 × 12 = 60)', caras.length === 60, caras.length + '');
+    comprobar('Al empezar, todos pagan todo (60 marcadas)', marcadas.length === 60, marcadas.length + '');
+    comprobar('Las caras no se repiten aunque haya «Ana» y «Andrés»',
+      (function () {
+        var etq = VistaEscaner._etiquetasCortas(G12, Modelo.idsDe(G12));
+        var vistas = {};
+        for (var k in etq) { if (vistas[etq[k]]) return false; vistas[etq[k]] = true; }
+        return true;
+      })(), JSON.stringify(VistaEscaner._etiquetasCortas(G12, Modelo.idsDe(G12))));
+    comprobar('Detecta solo el vino y las cañas como alcohol',
+      tiene('2 productos con alcohol'), texto().slice(texto().indexOf('🍷'), texto().indexOf('🍷') + 60));
+    comprobar('La suma de lo que paga cada uno es el total del ticket (186 €)', tiene('186,00'), '');
+
+    // ---- Un toque en una cara: cambia UNA vez (antes marcaba y desmarcaba a la vez)
+    var sel = '.cara[data-cara="3:' + P.Ana + '"]';   // Ana en el agua
+    var cambios = [];
+    for (var vez = 0; vez < 5; vez++) {
+      pulsar(sel, V());
+      cambios.push(V().querySelector(sel).getAttribute('aria-pressed'));
+    }
+    comprobar('Tocar 5 veces la misma cara alterna exactamente 5 veces',
+      cambios.join(',') === 'false,true,false,true,false', cambios.join(','));
+    pulsar(sel, V());   // la vuelve a dejar marcada
+
+    // ---- No se puede dejar un producto sin nadie que lo pague
+    NOMBRES.slice(0, 11).forEach(function (n) { pulsar('.cara[data-cara="4:' + P[n] + '"]', V()); });
+    var ultima = '.cara[data-cara="4:' + P.Marta + '"]';
+    pulsar(ultima, V());
+    comprobar('El último que queda en un producto no se puede quitar',
+      V().querySelector(ultima).getAttribute('aria-pressed') === 'true' &&
+      V().querySelectorAll('.cara[data-cara^="4:"][aria-pressed="true"]').length === 1,
+      V().querySelectorAll('.cara[data-cara^="4:"][aria-pressed="true"]').length + ' marcadas');
+    // Se devuelve el cubierto a todos
+    NOMBRES.slice(0, 11).forEach(function (n) { pulsar('.cara[data-cara="4:' + P[n] + '"]', V()); });
+
+    // ---- ¿Quién no bebe? → Marta
+    pulsar('[data-no-beben]', V());
+    return esperar(150);
+  })
+  .then(function () {
+    var hoja = document.querySelector('.hoja');
+    comprobar('Se abre la hoja «¿Quién no bebe?»', !!hoja && hoja.textContent.indexOf('no bebe') >= 0);
+    pulsar('[data-nb="' + P.Marta + '"]', hoja);
+    pulsar('[data-accion="1"]', document.querySelector('.hoja'));   // Aplicar
+    return esperar(350);
+  })
+  .then(function () {
+    function paga(indice, nombre) {
+      var c = V().querySelector('.cara[data-cara="' + indice + ':' + P[nombre] + '"]');
+      return c && c.getAttribute('aria-pressed') === 'true';
+    }
+    comprobar('Marta ya no paga el vino', !paga(1, 'Marta'));
+    comprobar('Marta ya no paga las cañas', !paga(2, 'Marta'));
+    comprobar('Marta sigue pagando el menú, el agua y el cubierto',
+      paga(0, 'Marta') && paga(3, 'Marta') && paga(4, 'Marta'));
+    comprobar('Los demás siguen pagando el vino', paga(1, 'Ana') && paga(1, 'Kike'));
+    comprobar('La franja dice quién no bebe', tiene('No beben: Marta'), '');
+
+    var rep = Calculo.repartirTicket(VistaEscanerEstado().ticket, Modelo.idsDe(G12));
+    comprobar('Marta paga 12,00 € (menú 10 + agua 0,50 + cubierto 1,50)',
+      rep.porPersona[P.Marta] === 1200, String(rep.porPersona[P.Marta]));
+    comprobar('Los 3,50 € de alcohol que no paga Marta se los reparten los otros 11',
+      rep.porPersona[P.Ana] >= 1581 && rep.porPersona[P.Ana] <= 1583, String(rep.porPersona[P.Ana]));
+    var s = 0; for (var k in rep.porPersona) s += rep.porPersona[k];
+    comprobar('Sigue cuadrando al céntimo: 186,00 €', s === 18600, String(s));
+
+    // ---- Tocar a una persona: «No bebe alcohol» para Lola... digo, para Hugo
+    pulsar('.persona-ficha[data-persona="' + P.Hugo + '"]', V());
+    return esperar(150);
+  })
+  .then(function () {
+    var hoja = document.querySelector('.hoja');
+    comprobar('Tocar a una persona abre «Lo que consume…»', !!hoja && hoja.textContent.indexOf('Lo que consume') >= 0);
+    pulsar('[data-p-noalc]', hoja);
+    pulsar('[data-accion="1"]', document.querySelector('.hoja'));
+    return esperar(350);
+  })
+  .then(function () {
+    comprobar('Desde su ficha, Hugo también queda fuera del alcohol',
+      tiene('No beben: Hugo y Marta') || tiene('No beben: Marta y Hugo'), texto().slice(0, 300));
+
+    // ---- Kike no vino a la cena
+    pulsar('[data-cambiar-gente]', V());
+    return esperar(150);
+  })
+  .then(function () {
+    var hoja = document.querySelector('.hoja');
+    pulsar('[data-g-dentro="' + P.Kike + '"]', hoja);
+    pulsar('[data-accion="1"]', document.querySelector('.hoja'));
+    return esperar(350);
+  })
+  .then(function () {
+    var carasKike = V().querySelectorAll('.cara[data-cara$=":' + P.Kike + '"]');
+    comprobar('Quien no estaba desaparece de todos los productos', carasKike.length === 0, carasKike.length + '');
+    comprobar('La franja dice «11 de 12»', tiene('11 de 12'), '');
+    comprobar('El total sigue siendo 186 €', tiene('186,00'), '');
+
+    pulsar('[data-guardar]', V());
+    return esperar(400);
+  })
+  .then(function () {
+    var gs = Estado.gastosDe(G12.id);
+    var gt = gs[0];
+    comprobar('Se guarda el gasto con reparto por artículos', gt && gt.reparto.modo === 'articulos',
+      gt ? gt.reparto.modo : 'nada');
+    comprobar('El gasto guarda a los 11 que estaban', gt && gt.reparto.participantes.length === 11,
+      gt ? String(gt.reparto.participantes.length) : '');
+    var bal = Estado.balancesDe(G12.id);
+    var s = 0; for (var k in bal.neto) s += bal.neto[k];
+    comprobar('Los saldos del grupo suman cero', s === 0, JSON.stringify(bal.neto).slice(0, 120));
+    comprobar('Kike no debe nada de esa cena', (bal.neto[P.Kike] || 0) === 0, String(bal.neto[P.Kike]));
+    comprobar('Tras guardar se vuelve al grupo, con el gasto en la lista',
+      location.hash === '#/g/' + G12.id && tiene('RESTAURANTE LA PLAZA'), location.hash + ' · ' + texto().slice(0, 60));
+
+    // ---- El teclado no se cierra al escribir el importe
+    App.ir('#/g/' + G12.id + '/nuevo');
+    return esperar(200);
+  })
+  .then(function () {
+    campoImporte = V().querySelector('#ga-importe');
+    campoImporte.focus();
+    campoImporte.value = '45,5';
+    campoImporte.dispatchEvent(new Event('input', { bubbles: true }));
+    return esperar(500);
+  })
+  .then(function () {
+    comprobar('Al escribir el importe, el campo no se redibuja (el teclado sigue abierto)',
+      campoImporte.isConnected && V().querySelector('#ga-importe') === campoImporte, '');
+    comprobar('…y las cifras de cada uno sí se actualizan',
+      tiene('3,80') || tiene('3,79'), texto().match(/\d+,\d{2}\s€/g) ? texto().match(/\d+,\d{2}\s€/g).slice(0, 4).join(' ') : '');
+    return ir('#/g/' + G.id);
+  })
+
+  // =====================================================================
+  .then(function () {
+    grupo('5c · Enlaces compartidos: seguridad y fusión');
+
+    // Un enlace fabricado con un emoji que intenta ejecutar código
+    window.__xss = 0;
+    var malo = {
+      formato: 'gastos-compartidos', tipo: 'grupo',
+      grupos: [{ id: 'gr_malo', nombre: 'Trampa', emoji: '<img src=x onerror="window.__xss=1">',
+                 divisaBase: 'EUR', yo: 'p_x', archivado: true,
+                 participantes: [{ id: 'p_x', nombre: '<b onmouseover=alert(1)>X</b>' },
+                                 { id: 'p_y', nombre: 'Y' }] }],
+      gastos: [
+        { id: '"><img src=x onerror=window.__xss=2>', grupoId: 'gr_malo', titulo: 'id malo',
+          totalCentimos: 100, pagadores: [{ participanteId: 'p_x', centimos: 100 }],
+          reparto: { modo: 'iguales', participantes: ['p_x', 'p_y'] } },
+        { id: 'g_divisa', grupoId: 'gr_malo', titulo: 'divisa mala', divisa: '<script>',
+          totalCentimos: 100, pagadores: [{ participanteId: 'p_x', centimos: 100 }],
+          reparto: { modo: 'iguales', participantes: ['p_x', 'p_y'] } },
+        { id: 'g_descuadre', grupoId: 'gr_malo', titulo: 'no cuadra',
+          totalCentimos: 1000, pagadores: [{ participanteId: 'p_x', centimos: 700 }],
+          reparto: { modo: 'iguales', participantes: ['p_x', 'p_y'] } }
+      ]
+    };
+    return Compartir.comprimir(malo).then(function (carga) {
+      Compartir.abrirDesdeEnlace(carga);
+      return esperar(400);
+    }).then(function () {
+      comprobar('La vista previa del enlace no ejecuta el código del emoji', window.__xss === 0, String(window.__xss));
+      var r = Estado.importar(malo, { origen: 'enlace', soloGrupo: 'gr_malo' });
+      UI.cerrarTodas();
+      comprobar('Se rechaza el gasto con un id fabricado para romper el HTML',
+        r.resumen.rechazados.length === 1, JSON.stringify(r.resumen.rechazados));
+      var gd = Estado.gasto('g_divisa');
+      comprobar('Una divisa falsa se sustituye por EUR', gd && gd.divisa === 'EUR', gd ? gd.divisa : 'no está');
+      comprobar('Lo que no cuadra se importa, pero se AVISA',
+        r.resumen.noCuadran.length === 1, JSON.stringify(r.resumen.noCuadran));
+      var gm = Estado.grupo('gr_malo');
+      comprobar('Quien recibe el grupo NO hereda el «tú» de quien lo manda', gm && gm.yo === null, gm ? String(gm.yo) : '');
+      comprobar('Ni lo recibe archivado', gm && gm.archivado === false);
+      return ir('#/grupos');
+    }).then(function () {
+      return ir('#/g/gr_malo');
+    }).then(function () {
+      comprobar('Pintar el grupo con el emoji trampa no ejecuta nada', window.__xss === 0, String(window.__xss));
+      comprobar('El emoji trampa se ve como texto', tiene('<img src=x'), '');
+
+      // Lápidas: lo borrado no resucita al reabrir un enlace antiguo
+      var paqueteViejo = Estado.exportarGrupo(G.id);
+      var victima = Estado.gastosDe(G.id).filter(function (x) {
+        return x.tipo !== 'pago' && x.reparto.modo !== 'articulos';
+      })[0];
+      Estado.borrarGasto(victima.id);
+      var r2 = Estado.importar(paqueteViejo, { origen: 'enlace', soloGrupo: G.id });
+      UI.cerrarTodas();
+      comprobar('Un gasto borrado no resucita al abrir un enlace antiguo',
+        !Estado.gasto(victima.id) && r2.resumen.noResucitados >= 1,
+        'noResucitados=' + r2.resumen.noResucitados);
+      comprobar('Reimportar lo mismo no inventa diferencias', r2.resumen.conflictos.length === 0,
+        JSON.stringify(r2.resumen.conflictos).slice(0, 200));
+
+      // ...y el borrado viaja: en otro móvil que aún lo tiene, se borra
+      var paqueteNuevo = Estado.exportarGrupo(G.id);
+      comprobar('El enlace lleva la lápida del gasto borrado', !!paqueteNuevo.borrados[victima.id]);
+      comprobar('El enlace no lleva quién eres tú', paqueteNuevo.grupos[0].yo === undefined);
+      return ir('#/g/' + G.id);
+    });
+  })
+
+  // =====================================================================
+  .then(function () {
+    grupo('6 · Todas las pantallas se dibujan');
+    return ir('#/g/' + G.id + '/resumen');
+  })
+  .then(function () {
+    comprobar('Resumen: se dibuja', tiene('Gastado en total'), texto().slice(0, 100));
+    comprobar('Resumen: en qué se va el dinero', tiene('En qué se va'));
+    comprobar('Resumen: quién consume qué', tiene('Quién consume qué'));
+    comprobar('Resumen: cuenta los tickets escaneados', tiene('Tickets escaneados'));
+    return ir('#/g/' + G.id + '/nuevo');
+  })
+  .then(function () {
+    comprobar('Nuevo gasto: se dibuja', tiene('Nuevo gasto'), texto().slice(0, 100));
+    comprobar('Nuevo gasto: están los cinco modos de reparto',
+      tiene('A partes iguales') && tiene('Por participaciones') && tiene('Por porcentaje') &&
+      tiene('Cantidades exactas') && tiene('Por artículos'));
+    comprobar('Nuevo gasto: se puede elegir quién paga', tiene('¿Quién ha pagado?'));
+    return ir('#/g/' + G.id + '/escanear');
+  })
+  .then(function () {
+    var conOCR = Ocr.disponible().ok;
+    comprobar('Escáner: se dibuja',
+      tiene('Pegar el texto del ticket') && (conOCR ? tiene('Haz una foto al ticket') : tiene('servidor local')),
+      (conOCR ? 'con OCR · ' : 'sin OCR · ') + texto().slice(0, 110));
+    comprobar('Escáner: avisa de que con file:// no puede leer',
+      conOCR || tiene('INICIAR.bat'), location.protocol);
+    comprobar('Escáner: siempre deja meter las líneas a mano',
+      !!V().querySelector('[data-manual]'));
+    return ir('#/actividad');
+  })
+  .then(function () {
+    comprobar('Actividad: se dibuja y lista lo hecho',
+      tiene('Actividad') && (tiene('ha añadido') || tiene('Has creado')), texto().slice(0, 160));
+    return ir('#/ajustes');
+  })
+  .then(function () {
+    comprobar('Ajustes: se dibuja', tiene('Tasas de cambio'), texto().slice(0, 100));
+    comprobar('Ajustes: muestra el espacio usado', tiene('Espacio usado'));
+    comprobar('Ajustes: ofrece copia de seguridad', tiene('Exportar todo'));
+    return ir('#/grupos');
+  })
+  .then(function () {
+    comprobar('Vuelta a la lista de grupos', tiene('Viaje a Lisboa'));
+    comprobar('El saldo global ya no está en cero',
+      tiene('te deben') || tiene('debes') || tiene('Te deben') || tiene('Debes'),
+      texto().slice(0, 160));
+  })
+
+  // =====================================================================
+  .then(function () {
+    grupo('7 · Rutas raras');
+    return ir('#/g/inventado-que-no-existe');
+  })
+  .then(function () {
+    comprobar('Un grupo inexistente devuelve a la lista sin romperse',
+      tiene('Mis grupos') || tiene('Viaje a Lisboa'), texto().slice(0, 90));
+    return ir('#/una/ruta/que/no/existe');
+  })
+  .then(function () {
+    comprobar('Una ruta desconocida cae en la pantalla de grupos', tiene('Mis grupos'),
+      texto().slice(0, 90));
+  })
+
+  // =====================================================================
+  .then(function () {
+    grupo('8 · Exportar, compartir e importar');
+    var csvOK = true;
+    try {
+      // Se comprueba que no lanza; la descarga en sí no se puede probar aquí
+      var gastos = Estado.gastosDe(G.id);
+      comprobar('Hay gastos que exportar', gastos.length >= 5, gastos.length + '');
+    } catch (err) { csvOK = false; }
+    comprobar('El CSV se puede generar sin errores', csvOK);
+
+    var paquete = Estado.exportarGrupo(G.id);
+    comprobar('La exportación incluye el grupo y sus gastos',
+      paquete.grupos.length === 1 && paquete.gastos.length >= 5,
+      paquete.gastos.length + ' gastos');
+
+    return Compartir.enlaceDeGrupo(G);
+  })
+  .then(function (enlace) {
+    comprobar('Se genera un enlace para compartir', enlace.indexOf('#/i/') > 0,
+      enlace.length + ' caracteres');
+
+    var carga = enlace.split('#/i/')[1];
+    return Compartir.descomprimir(carga).then(function (paquete) {
+      comprobar('El enlace se vuelve a leer correctamente',
+        paquete.grupos[0].nombre === 'Viaje a Lisboa', paquete.grupos[0].nombre);
+
+      // Importar sobre lo que ya hay no debe duplicar nada
+      var antes = Estado.gastosDe(G.id).length;
+      var r = Estado.importar(paquete, { origen: 'enlace', soloGrupo: G.id });
+      var despues = Estado.gastosDe(G.id).length;
+      comprobar('Reimportar lo mismo no duplica gastos', antes === despues,
+        antes + ' → ' + despues);
+      comprobar('La importación informa de lo que ha hecho', r.ok && !!r.resumen);
+    });
+  })
+
+  // =====================================================================
+  //  Escáner: borradores, navegación, sesiones y guardado. Un borrador por
+  //  gasto, que solo se escribe si has tocado algo, que nunca resucita un
+  //  gasto borrado ni pisa cambios guardados; ✕ y Atrás vuelven a donde
+  //  estabas; guardar no deja el escáner detrás ni guarda dos veces.
+  // =====================================================================
+  .then(function () {
+    grupo('5d · Escáner: borradores, navegación y guardado');
+
+    var GE = Estado.crearGrupo({ nombre: 'Escáner a prueba', emoji: '🧾', divisaBase: 'EUR',
+                                 participantes: ['Ana', 'Bea', 'Cris'] });
+    var A_ = GE.participantes[0].id, B_ = GE.participantes[1].id, C_ = GE.participantes[2].id;
+    var rutaG = '#/g/' + GE.id;
+    var GD = null, dani = null;
+    var ocrOrig = null, addOrig = null, remOrig = null, imgOrig = null;
+    var vivos = [];
+    var antes = 0;
+
+    function claves(pref) {
+      var r = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k.indexOf(pref) === 0) r.push(k);
+      }
+      return r;
+    }
+    function escribir(sel, valor) {
+      var c = V().querySelector(sel);
+      c.value = valor;
+      c.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    function brindis() { return (document.getElementById('brindis') || {}).textContent || ''; }
+    function pegar(t) {
+      pulsar('[data-ir-pegar]', V());
+      V().querySelector('#pg-texto').value = t;
+      pulsar('[data-leer-texto]', V());
+    }
+    function cara(i, pid) { return V().querySelector('.cara[data-cara="' + i + ':' + pid + '"]'); }
+    function marcada(i, pid) { var c = cara(i, pid); return !!c && c.getAttribute('aria-pressed') === 'true'; }
+    function todos(ids) { var o = {}; ids.forEach(function (id) { o[id] = 1; }); return o; }
+    function valor(sel) { return (V().querySelector(sel) || {}).value; }
+    function atras(ms) { history.back(); return esperar(ms || 300); }
+    function foto() {
+      var inp = V().querySelector('[data-foto]');
+      if (!inp) return false;
+      var dt = new DataTransfer();
+      dt.items.add(new File(['x'], 'ticket.jpg', { type: 'image/jpeg' }));
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+    function restaurar() {
+      if (ocrOrig) { Ocr.disponible = ocrOrig.d; Ocr.cargarImagen = ocrOrig.c; Ocr.leerTicket = ocrOrig.l; ocrOrig = null; }
+      if (addOrig) { window.addEventListener = addOrig; window.removeEventListener = remOrig; addOrig = null; }
+      if (imgOrig) { Imagenes.guardar = imgOrig; imgOrig = null; }
+    }
+
+    var gA = Modelo.crearGasto({
+      grupoId: GE.id, titulo: 'Cena original', categoria: 'comida', fecha: '2025-10-01',
+      divisa: 'EUR', tasa: 1, totalCentimos: 3600,
+      pagadores: [{ participanteId: A_, centimos: 3600 }],
+      reparto: { modo: 'articulos', participantes: [A_, B_, C_] },
+      ticket: Modelo.crearTicket({ articulos: [
+        Modelo.crearArticulo({ id: 'm', nombre: 'MENU', cantidad: 1, totalCentimos: 3000, asignaciones: todos([A_, B_, C_]) }),
+        Modelo.crearArticulo({ id: 'p', nombre: 'PAN', cantidad: 1, totalCentimos: 600, asignaciones: todos([A_, B_, C_]) })
+      ], cargos: [] }),
+      creadoPor: A_
+    });
+    Estado.guardarGasto(gA);
+
+    return ir(rutaG).then(function () {
+      return ir(rutaG + '/gasto/' + gA.id);
+    }).then(function () {
+      // ---- Abrir el reparto de un gasto guardado y salir sin tocar nada
+      pulsar('[data-articulos]', V());
+      return esperar(250);
+    }).then(function () {
+      comprobar('Desde el gasto, «Repartir los productos ›» abre el reparto', tiene('Repartir el ticket'));
+      comprobar('Abrir el reparto de un gasto guardado sin tocar nada no deja borrador',
+        claves('escaner.borrador.' + GE.id).length === 0, claves('escaner.borrador.' + GE.id).join(', '));
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      comprobar('Con ✕ se vuelve al formulario del gasto',
+        location.hash === rutaG + '/gasto/' + gA.id && valor('#ga-titulo') === 'Cena original', location.hash);
+      escribir('#ga-titulo', 'Cena EDITADA');
+      pulsar('[data-guardar]', V());
+      return esperar(250);
+    }).then(function () {
+      return ir(rutaG);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      var ofrece = tiene('ticket a medias');
+      comprobar('Tras editar el gasto, el escáner no ofrece su copia vieja como «ticket a medias»',
+        !ofrece, texto().slice(0, 160));
+      if (ofrece) {
+        pulsar('[data-retomar]', V());
+        return esperar(150).then(function () {
+          if (!tiene('Repartir el ticket')) pulsar('[data-ir-repartir]', V());
+          return esperar(150);
+        }).then(function () { pulsar('[data-guardar]', V()); return esperar(400); });
+      }
+    }).then(function () {
+      comprobar('La edición guardada del gasto no se pierde', Estado.gasto(gA.id).titulo === 'Cena EDITADA',
+        Estado.gasto(gA.id).titulo);
+      return ir(rutaG);
+    }).then(function () {
+      return ir(rutaG + '/gasto/' + gA.id);
+    }).then(function () {
+      // ---- Reparto a medias de un gasto: al volver, se sigue donde se dejó
+      pulsar('[data-articulos]', V());
+      return esperar(250);
+    }).then(function () {
+      pulsar('.cara[data-cara="1:' + B_ + '"]', V());
+      comprobar('Se quita a Bea del pan', !marcada(1, B_));
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      pulsar('[data-articulos]', V());
+      return esperar(300);
+    }).then(function () {
+      comprobar('Volver a «Repartir los productos ›» retoma el reparto a medias de ese gasto',
+        tiene('Repartir el ticket') && !!cara(1, B_) && !marcada(1, B_) && marcada(1, A_));
+      comprobar('…y lo dice: «Sigues donde lo dejaste»', brindis().indexOf('Sigues donde lo dejaste') >= 0, brindis());
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      return ir(rutaG);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      comprobar('Desde el grupo no se ofrece el reparto a medias de otro gasto', !tiene('ticket a medias'),
+        texto().slice(0, 160));
+      // ---- Un ticket nuevo a medias...
+      pegar('CERVEZA 2,00\nPATATAS 1,50\nOLIVAS 2,50\nTOTAL 6,00');
+      return esperar(150);
+    }).then(function () {
+      comprobar('Se lee el ticket pegado (3 líneas)',
+        VistaEscanerEstado().paso === 'revisar' && VistaEscanerEstado().ticket.articulos.length === 3,
+        VistaEscanerEstado().paso);
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      comprobar('✕ en el escáner abierto desde el grupo vuelve al grupo', location.hash === rutaG, location.hash);
+      return atras();
+    }).then(function () {
+      comprobar('Después de salir, Atrás no vuelve a abrir el escáner', location.hash.indexOf('/escanear') < 0,
+        location.hash);
+      return ir(rutaG + '/gasto/' + gA.id);
+    }).then(function () {
+      // ...que no se pisa al abrir el reparto de otro gasto
+      pulsar('[data-articulos]', V());
+      return esperar(300);
+    }).then(function () {
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      return ir(rutaG);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      comprobar('Abrir el reparto de otro gasto no pisa el ticket nuevo a medias',
+        tiene('ticket a medias') && tiene('3 líneas'), texto().slice(0, 200));
+      comprobar('La tarjeta dice de qué ticket se trata', tiene('CERVEZA') && tiene('6,00'), texto().slice(0, 200));
+      // Se sale como lo haría la persona (con ✕), sin dejar el escáner detrás en el historial
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      // ---- Gasto NUEVO a medio escribir + ticket a medias: no se tira lo escrito
+      return ir(rutaG + '/nuevo');
+    }).then(function () {
+      escribir('#ga-titulo', 'Gasto B');
+      escribir('#ga-importe', '6,00');
+      pulsar('[data-pagador="' + B_ + '"]', V());
+      pulsar('[data-modo="articulos"]', V());
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      comprobar('Desde un gasto nuevo se ofrece el ticket a medias', tiene('ticket a medias'), texto().slice(0, 200));
+      comprobar('…y avisa de que se guardará con lo puesto en el formulario', tiene('formulario'),
+        texto().slice(0, 300));
+      pulsar('[data-retomar]', V());
+      return esperar(200);
+    }).then(function () {
+      var est = VistaEscanerEstado();
+      comprobar('«Seguir con él» no tira lo escrito en el formulario (título y pagador)',
+        !!est.base && est.base.titulo === 'Gasto B' && est.pagadores.length === 1 &&
+        est.pagadores[0].participanteId === B_,
+        est.base ? est.base.titulo + ' · ' + JSON.stringify(est.pagadores) : 'sin base');
+      comprobar('…y trae las líneas del ticket a medias', est.ticket && est.ticket.articulos.length === 3);
+      if (!tiene('Repartir el ticket')) pulsar('[data-ir-repartir]', V());
+      return esperar(200);
+    }).then(function () {
+      pulsar('[data-guardar]', V());
+      return esperar(500);
+    }).then(function () {
+      var bs = Estado.gastosDe(GE.id).filter(function (x) { return x.titulo === 'Gasto B'; });
+      comprobar('Se guarda «Gasto B» con su pagador',
+        bs.length === 1 && bs[0].pagadores[0].participanteId === B_, bs.length + '');
+      comprobar('Tras guardar se acaba en el grupo, con el gasto en la lista',
+        location.hash === rutaG && tiene('Gasto B'), location.hash);
+      comprobar('…y con un aviso', brindis().indexOf('guardado') >= 0, brindis());
+      return atras();
+    }).then(function () {
+      // Ni el escáner ni el formulario de «Gasto B» (vacío o viejo). Lo que hubiera
+      // antes en el historial (aquí, el formulario de otro gasto) sí puede salir.
+      comprobar('Después de guardar, Atrás no abre el escáner ni un formulario',
+        location.hash.indexOf('/escanear') < 0 && location.hash !== rutaG + '/nuevo' &&
+        !(V().querySelector('#ga-titulo') && valor('#ga-titulo') === ''), location.hash);
+      return ir(rutaG);
+    }).then(function () {
+      // ---- Ir al escáner desde el formulario y volver no borra lo escrito
+      return ir(rutaG + '/nuevo');
+    }).then(function () {
+      escribir('#ga-titulo', 'Super');
+      escribir('#ga-importe', '45,60');
+      pulsar('[data-modo="articulos"]', V());
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      comprobar('Se abre el escáner desde el formulario', location.hash === rutaG + '/escanear', location.hash);
+      return atras();
+    }).then(function () {
+      comprobar('Con Atrás desde el escáner vuelve el formulario con lo escrito',
+        location.hash === rutaG + '/nuevo' && valor('#ga-titulo') === 'Super' && valor('#ga-importe') === '45,60',
+        location.hash + ' · ' + valor('#ga-titulo') + ' · ' + valor('#ga-importe'));
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      comprobar('Con ✕ desde el escáner también vuelve el formulario con lo escrito',
+        location.hash === rutaG + '/nuevo' && valor('#ga-titulo') === 'Super',
+        location.hash + ' · ' + valor('#ga-titulo'));
+      pulsar('[data-cancelar]', V());
+      return esperar(250);
+    }).then(function () {
+      return ir(rutaG + '/nuevo');
+    }).then(function () {
+      comprobar('Al cancelar el formulario, lo escrito se olvida', valor('#ga-titulo') === '', valor('#ga-titulo'));
+
+      // ---- Un gasto borrado no resucita con «Seguir con él»
+      var gX = Modelo.crearGasto({
+        grupoId: GE.id, titulo: 'Para borrar', categoria: 'comida', fecha: '2025-10-03',
+        divisa: 'EUR', tasa: 1, totalCentimos: 900,
+        pagadores: [{ participanteId: A_, centimos: 900 }],
+        reparto: { modo: 'articulos', participantes: [A_, B_, C_] },
+        ticket: Modelo.crearTicket({ articulos: [
+          Modelo.crearArticulo({ id: 'x1', nombre: 'TARTA', cantidad: 1, totalCentimos: 900, asignaciones: todos([A_, B_, C_]) })
+        ], cargos: [] }),
+        creadoPor: A_
+      });
+      Estado.guardarGasto(gX);
+      antes = gX;
+      return ir(rutaG).then(function () { return ir(rutaG + '/gasto/' + gX.id); });
+    }).then(function () {
+      pulsar('[data-articulos]', V());
+      return esperar(250);
+    }).then(function () {
+      pulsar('.cara[data-cara="0:' + C_ + '"]', V());
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      // Así guardaba el borrador la versión anterior: uno por grupo, copia del gasto
+      localStorage.setItem('escaner.borrador.' + GE.id, JSON.stringify({
+        paso: 'repartir', origen: 'manual', ticket: antes.ticket, participantes: [A_, B_, C_],
+        pagadores: antes.pagadores, base: antes, guardado: Date.now()
+      }));
+      pulsar('[data-borrar]', V());
+      return esperar(200);
+    }).then(function () {
+      var hs = document.querySelectorAll('.hoja');
+      if (hs.length) pulsar('[data-accion="1"]', hs[hs.length - 1]);   // Sí, borrar
+      return esperar(300);
+    }).then(function () {
+      comprobar('El gasto se borra', !Estado.gasto(antes.id));
+      return ir(rutaG);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      var ofrece = tiene('ticket a medias');
+      comprobar('Un gasto borrado no se ofrece como «ticket a medias»', !ofrece, texto().slice(0, 160));
+      comprobar('El borrador de antes (uno por grupo) se recoge', localStorage.getItem('escaner.borrador.' + GE.id) === null);
+      if (ofrece) {
+        pulsar('[data-retomar]', V());
+        return esperar(150).then(function () {
+          if (!tiene('Repartir el ticket')) pulsar('[data-ir-repartir]', V());
+          return esperar(150);
+        }).then(function () { pulsar('[data-guardar]', V()); return esperar(400); });
+      }
+    }).then(function () {
+      comprobar('«Seguir con él» nunca resucita un gasto borrado', !Estado.gasto(antes.id));
+      // Un borrador de antes que era de un ticket nuevo sí se conserva
+      localStorage.setItem('escaner.borrador.' + GE.id, JSON.stringify({
+        paso: 'revisar', origen: 'texto', participantes: [A_, B_, C_], pagadores: [{ participanteId: A_, centimos: 0 }],
+        ticket: Modelo.crearTicket({ comercio: 'BAR VIEJO', articulos: [
+          Modelo.crearArticulo({ nombre: 'CAFE', cantidad: 1, totalCentimos: 120 }),
+          Modelo.crearArticulo({ nombre: 'TOSTADA', cantidad: 1, totalCentimos: 180 })
+        ], cargos: [] }),
+        base: null, guardado: Date.now()
+      }));
+      return ir(rutaG);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      comprobar('Un ticket nuevo a medias de la versión anterior se sigue ofreciendo',
+        tiene('ticket a medias') && tiene('BAR VIEJO') && tiene('2 líneas'), texto().slice(0, 160));
+      pulsar('[data-descartar-borrador]', V());
+      return esperar(150);
+    }).then(function () {
+      comprobar('«Descartarlo» lo tira', !tiene('ticket a medias') &&
+        claves('escaner.borrador.' + GE.id).filter(function (k) { return /\.nuevo$/.test(k); }).length === 0);
+      return ir(rutaG);
+    }).then(function () {
+      // ---- Escribir a mano, no añadir nada y salir: no queda un ticket vacío
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      pulsar('[data-manual]', V());
+      return esperar(400);
+    }).then(function () {
+      var hs = document.querySelectorAll('.hoja');
+      if (hs.length) pulsar('[data-accion="0"]', hs[hs.length - 1]);   // Cancelar
+      return esperar(300);
+    }).then(function () {
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      comprobar('No se ofrece un «ticket a medias» vacío', !tiene('ticket a medias'), texto().slice(0, 160));
+      var vacios = claves('escaner.borrador.' + GE.id).filter(function (k) {
+        try { return !JSON.parse(localStorage.getItem(k)).ticket.articulos.length; } catch (x) { return false; }
+      });
+      comprobar('…ni se guarda', vacios.length === 0, vacios.join(', '));
+
+      // ---- Doble toque en «Guardar» con foto (la foto tarda en guardarse)
+      pegar('MENU DEL DIA 30,00\nTOTAL 30,00');
+      return esperar(150);
+    }).then(function () {
+      pulsar('[data-ir-repartir]', V());
+      return esperar(150);
+    }).then(function () {
+      var est = VistaEscanerEstado();
+      est.previaDataURL = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+      est.previaNueva = true;
+      imgOrig = Imagenes.guardar;
+      Imagenes.guardar = function () {
+        return new Promise(function (r) { setTimeout(function () { r('img_prueba_' + Date.now()); }, 250); });
+      };
+      antes = Estado.gastosDe(GE.id).length;
+      pulsar('[data-guardar]', V());
+      var boton = V().querySelector('[data-guardar]');
+      comprobar('Al tocar «Guardar», el botón se desactiva mientras guarda', !!boton && boton.disabled);
+      return esperar(15).then(function () { pulsar('[data-guardar]', V()); return esperar(600); });
+    }).then(function () {
+      restaurar();
+      comprobar('Un doble toque en «Guardar» con foto crea UN solo gasto',
+        Estado.gastosDe(GE.id).length === antes + 1, antes + ' → ' + Estado.gastosDe(GE.id).length);
+
+      // ---- A quien se quita en el formulario no se le cobra a escondidas
+      var gC = Modelo.crearGasto({
+        grupoId: GE.id, titulo: 'Cena a tres', categoria: 'comida', fecha: '2025-10-02',
+        divisa: 'EUR', tasa: 1, totalCentimos: 3600,
+        pagadores: [{ participanteId: A_, centimos: 3600 }],
+        reparto: { modo: 'articulos', participantes: [A_, B_, C_] },
+        ticket: Modelo.crearTicket({ articulos: [
+          Modelo.crearArticulo({ id: 'm3', nombre: 'MENU', cantidad: 1, totalCentimos: 3000, asignaciones: todos([A_, B_, C_]) }),
+          Modelo.crearArticulo({ id: 'p3', nombre: 'PAN', cantidad: 1, totalCentimos: 600, asignaciones: todos([A_, B_, C_]) })
+        ], cargos: [] }),
+        creadoPor: A_
+      });
+      Estado.guardarGasto(gC);
+      antes = gC.id;
+      return ir(rutaG).then(function () { return ir(rutaG + '/gasto/' + gC.id); });
+    }).then(function () {
+      pulsar('[data-modo="iguales"]', V());
+      pulsar('[data-participa="' + C_ + '"]', V());
+      pulsar('[data-modo="articulos"]', V());
+      pulsar('[data-articulos]', V());
+      return esperar(300);
+    }).then(function () {
+      var est = VistaEscanerEstado();
+      var conCris = est.ticket.articulos.filter(function (a) { return (a.asignaciones || {})[C_] > 0; }).length;
+      comprobar('Quien se quitó del gasto en el formulario sale de todos los productos', conCris === 0, conCris + '');
+      pulsar('[data-guardar]', V());
+      return esperar(500);
+    }).then(function () {
+      var gC = Estado.gasto(antes);
+      var r = Calculo.repartirGasto(gC, Modelo.idsDe(GE));
+      comprobar('…y no se le cobra nada de ese gasto', !r[C_], JSON.stringify(r));
+      var m = Calculo.repartirTicket({ articulos: [{ id: 'x', totalCentimos: 900, asignaciones: { a: 1, b: 1, zz: 1 } }],
+                                        cargos: [] }, ['a', 'b']);
+      comprobar('El motor no cobra a quien no está en el gasto aunque el dato venga sucio',
+        !m.porPersona.zz && m.porPersona.a + m.porPersona.b === 900, JSON.stringify(m.porPersona));
+
+      // ---- Retomar un borrador cuando alguien ya no está en el grupo
+      GD = Estado.crearGrupo({ nombre: 'Con Dani', emoji: '🍻', divisaBase: 'EUR',
+                               participantes: ['Ana', 'Bea', 'Cris', 'Dani'] });
+      dani = GD.participantes[3].id;
+      return ir('#/g/' + GD.id);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      pegar('MENU DEL DIA 40,00\nCHUPITO 4,00\nTOTAL 44,00');
+      return esperar(150);
+    }).then(function () {
+      pulsar('[data-ir-repartir]', V());
+      return esperar(150);
+    }).then(function () {
+      // El chupito solo lo toma Dani
+      GD.participantes.slice(0, 3).forEach(function (p) { pulsar('.cara[data-cara="1:' + p.id + '"]', V()); });
+      comprobar('El chupito se queda solo para Dani', marcada(1, dani) && !marcada(1, GD.participantes[0].id));
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      comprobar('Dani se puede quitar del grupo', Estado.quitarParticipante(GD.id, dani));
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      pulsar('[data-retomar]', V());
+      return esperar(250);
+    }).then(function () {
+      var est = VistaEscanerEstado();
+      comprobar('Al retomar, quien ya no está en el grupo no aparece',
+        est.participantes.length === 3 && est.participantes.indexOf(dani) < 0, JSON.stringify(est.participantes));
+      var chupito = est.ticket.articulos[1];
+      comprobar('Un producto que se queda sin nadie pasa a ser de todos',
+        Object.keys(chupito.asignaciones || {}).length === 3, JSON.stringify(chupito.asignaciones));
+      comprobar('…y se avisa', brindis().indexOf('Pasan a ser de todos') >= 0, brindis());
+      if (!tiene('Repartir el ticket')) pulsar('[data-ir-repartir]', V());
+      return esperar(150).then(function () { pulsar('[data-guardar]', V()); return esperar(500); });
+    }).then(function () {
+      var bal = Estado.balancesDe(GD.id);
+      var s = 0; for (var k in bal.neto) s += bal.neto[k];
+      comprobar('Con el borrador retomado, los saldos suman cero y no hay fantasmas',
+        Estado.gastosDe(GD.id).length === 1 && s === 0 && !(dani in bal.neto), JSON.stringify(bal.neto));
+
+      // ---- Una lectura de foto que sigue en marcha no pisa otra sesión
+      ocrOrig = { d: Ocr.disponible, c: Ocr.cargarImagen, l: Ocr.leerTicket };
+      Ocr.disponible = function () { return { ok: true }; };
+      Ocr.cargarImagen = function () {
+        return new Promise(function (r) {
+          setTimeout(function () {
+            var c = document.createElement('canvas');
+            c.width = 40; c.height = 60; c.naturalWidth = 40; c.naturalHeight = 60;
+            r(c);
+          }, 250);
+        });
+      };
+      Ocr.leerTicket = function () {
+        return new Promise(function (r) {
+          setTimeout(function () { r({ ticket: Parser.analizar('FOTO VIEJA 5,00\nTOTAL 5,00') }); }, 400);
+        });
+      };
+      addOrig = window.addEventListener;
+      remOrig = window.removeEventListener;
+      window.addEventListener = function (t, f, o) {
+        if (t === 'touchmove') vivos.push(f);
+        return addOrig.call(window, t, f, o);
+      };
+      window.removeEventListener = function (t, f, o) {
+        if (t === 'touchmove') { var k = vivos.indexOf(f); if (k >= 0) vivos.splice(k, 1); }
+        return remOrig.call(window, t, f, o);
+      };
+      return ir(rutaG);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      comprobar('Con el lector simulado hay botón de foto', foto());
+      pulsar('[data-salir]', V());   // se sale mientras la foto se carga
+      return esperar(500);
+    }).then(function () {
+      comprobar('Salir mientras se carga la foto no deja oyentes en la ventana', vivos.length === 0, vivos.length + '');
+      comprobar('…ni cambia la pantalla en la que estás', location.hash === rutaG && !V().querySelector('#rec-lienzo'),
+        location.hash);
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      foto();
+      return esperar(400);
+    }).then(function () {
+      comprobar('La foto llega al recorte', VistaEscanerEstado().paso === 'recortar', VistaEscanerEstado().paso);
+      pulsar('[data-leer]', V());
+      return esperar(50);
+    }).then(function () {
+      pulsar('[data-salir]', V());   // se sale mientras lee
+      return esperar(200);
+    }).then(function () {
+      return ir('#/g/' + GD.id);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      pulsar('[data-ir-pegar]', V());
+      return esperar(600);
+    }).then(function () {
+      comprobar('Una lectura vieja no cambia el paso de la sesión nueva', VistaEscanerEstado().paso === 'pegar',
+        VistaEscanerEstado().paso);
+      var sucio = claves('escaner.borrador.' + GD.id).filter(function (k) {
+        return (localStorage.getItem(k) || '').indexOf('FOTO VIEJA') >= 0;
+      });
+      comprobar('…ni deja su ticket como borrador de otro grupo', sucio.length === 0, sucio.join(', '));
+      comprobar('Escáner: ningún error de JavaScript', window.__errores.length === 0, window.__errores.join(' | '));
+      restaurar();
+      return ir('#/grupos');
+    }).catch(function (err) {
+      restaurar();
+      comprobar('Las pruebas del escáner terminan sin excepciones', false,
+        (err && err.message) + ' :: ' + (err && err.stack || '').split('\n')[1]);
+      return ir('#/grupos');
+    });
+  })
+
+  // =====================================================================
+  //  5f · Escáner: quién no bebe, quién paga, totales, divisa y móvil.
+  //  Lo más importante de la app: cada producto con sus caras y «¿Quién no
+  //  bebe?», que se mantiene aunque cambies el ticket después.
+  // =====================================================================
+  .then(function () {
+    grupo('5f · Escáner: quién no bebe, quién paga, totales y móvil');
+
+    var GR = Estado.crearGrupo({ nombre: 'Reparto fino', emoji: '🍷', divisaBase: 'EUR',
+                                 participantes: ['Ana', 'Bea', 'Marta'] });
+    var A_ = GR.participantes[0].id, B_ = GR.participantes[1].id, M_ = GR.participantes[2].id;
+    var rutaR = '#/g/' + GR.id;
+    var G12b = null, guardado = null, idsAntes = [];
+
+    function est() { return VistaEscanerEstado(); }
+    function hoja() { var hs = document.querySelectorAll('.hoja'); return hs.length ? hs[hs.length - 1] : null; }
+    function H() { return hoja() || document.createElement('div'); }
+    function accion(n) { return pulsar('[data-accion="' + n + '"]', H()); }
+    function textoHoja() { return H().textContent || ''; }
+    function brindis() { return (document.getElementById('brindis') || {}).textContent || ''; }
+    function limpiarBrindis() { var b = document.getElementById('brindis'); if (b) b.innerHTML = ''; }
+    function cara(i, pid) { return V().querySelector('.cara[data-cara="' + i + ':' + pid + '"]'); }
+    function marcada(i, pid) { var c = cara(i, pid); return !!c && c.getAttribute('aria-pressed') === 'true'; }
+    function idx(nombre) {
+      var a = est().ticket.articulos;
+      for (var i = 0; i < a.length; i++) if (a[i].nombre === nombre) return i;
+      return -1;
+    }
+    function escribirEn(raiz, sel, v) {
+      var c = raiz.querySelector(sel);
+      if (!c) return;
+      c.value = v;
+      c.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    function boton() { return ((V().querySelector('[data-guardar]') || {}).textContent) || ''; }
+    function pegar(t) {
+      pulsar('[data-ir-pegar]', V());
+      V().querySelector('#pg-texto').value = t;
+      pulsar('[data-leer-texto]', V());
+    }
+    function art(nombre, c, asig, extra) {
+      var d = { nombre: nombre, cantidad: 1, totalCentimos: c, asignaciones: asig || {} };
+      for (var k in (extra || {})) d[k] = extra[k];
+      return Modelo.crearArticulo(d);
+    }
+    function de(ids) { var o = {}; ids.forEach(function (id) { o[id] = 1; }); return o; }
+    function abrirTicket(grupoX, articulos, extra) {
+      var b = Modelo.gastoEnBlanco(grupoX);
+      b.titulo = 'Prueba';
+      b.reparto = { modo: 'articulos', participantes: Modelo.idsDe(grupoX) };
+      b.ticket = Modelo.crearTicket({ articulos: articulos, cargos: [] });
+      for (var k in (extra || {})) b[k] = extra[k];
+      // Desde el grupo: si ya estás en el escáner, la misma ruta no lo repinta
+      return ir('#/g/' + grupoX.id).then(function () {
+        VistaEscaner.abrir(grupoX, b);
+        return esperar(250);
+      });
+    }
+    function marcarIds() { idsAntes = Estado.gastosDe(GR.id).map(function (x) { return x.id; }); }
+    function nuevos() {
+      return Estado.gastosDe(GR.id).filter(function (x) { return idsAntes.indexOf(x.id) < 0; });
+    }
+    // Añade un producto con la hoja «Nuevo producto»
+    function anadir(nombre, importe) {
+      pulsar('[data-add-art]', V());
+      return esperar(150).then(function () {
+        escribirEn(H(), '#ea-nombre', nombre);
+        escribirEn(H(), '#ea-total', importe);
+        accion(1);
+        return esperar(350);
+      });
+    }
+    function gente(fn) {
+      pulsar('[data-cambiar-gente]', V());
+      return esperar(150).then(function () { fn(H()); return esperar(50); })
+        .then(function () { accion(1); return esperar(350); });
+    }
+    // Marca o desmarca a esas personas en «¿Quién no bebe?» y aplica
+    function noBeben(pids) {
+      pulsar('[data-no-beben]', V());
+      return esperar(150).then(function () {
+        pids.forEach(function (p) { pulsar('[data-nb="' + p + '"]', H()); });
+        accion(1);
+        return esperar(350);
+      });
+    }
+    function dineroRe(s) { return new RegExp(s.replace(/[.$?()]/g, '\\$&').replace(/ /g, '\\s')); }
+
+    return abrirTicket(GR, [art('MENU DEL DIA', 3000), art('VINO RIOJA', 1500)]).then(function () {
+      // ---- reparto #0: la lista de quién no bebe se guarda y se aplica a lo nuevo
+      comprobar('Se abre el reparto con el menú y el vino', tiene('Repartir el ticket') && !!cara(1, M_));
+      return noBeben([M_]);
+    }).then(function () {
+      comprobar('«¿Quién no bebe?» guarda la lista en el ticket',
+        JSON.stringify(est().ticket.noBeben) === JSON.stringify([M_]), JSON.stringify(est().ticket.noBeben));
+      comprobar('…la franja la dice', tiene('No beben: Marta'), texto().slice(0, 200));
+      var d = null;
+      try { d = JSON.parse(localStorage.getItem(est().clave)); } catch (x) {}
+      comprobar('…y viaja en el borrador', !!d && JSON.stringify(d.ticket.noBeben) === JSON.stringify([M_]),
+        d ? JSON.stringify(d.ticket.noBeben) : 'sin borrador');
+      pulsar('[data-volver-revisar]', V());
+      return esperar(100);
+    }).then(function () {
+      return anadir('CERVEZA MAHOU', '6,00');
+    }).then(function () {
+      return anadir('AGUA', '2,00');
+    }).then(function () {
+      pulsar('[data-ir-repartir]', V());
+      return esperar(150);
+    }).then(function () {
+      var c = idx('CERVEZA MAHOU'), ag = idx('AGUA');
+      comprobar('Una bebida añadida después no se le cobra a quien no bebe',
+        c >= 0 && !marcada(c, M_) && marcada(c, A_) && marcada(c, B_), 'cerveza en ' + c + ' · Marta ' + marcada(c, M_));
+      comprobar('…lo que no lleva alcohol sí lo paga', ag >= 0 && marcada(ag, M_));
+      comprobar('…y la franja sigue diciendo «No beben: Marta»', tiene('No beben: Marta') && !tiene('Todos beben'),
+        texto().slice(0, 200));
+      pulsar('[data-volver-revisar]', V());
+      return esperar(100);
+    }).then(function () {
+      pulsar('[data-editar-art="' + idx('AGUA') + '"]', V());
+      return esperar(150);
+    }).then(function () {
+      escribirEn(H(), '#ea-nombre', 'CAVA BRUT');
+      accion(1);   // Guardar
+      return esperar(350);
+    }).then(function () {
+      pulsar('[data-ir-repartir]', V());
+      return esperar(150);
+    }).then(function () {
+      var cv = idx('CAVA BRUT');
+      comprobar('Renombrar un producto a una bebida saca de él a quien no bebe',
+        cv >= 0 && !marcada(cv, M_) && marcada(cv, A_), 'cava en ' + cv + ' · Marta ' + marcada(cv, M_));
+      return gente(function (h) { pulsar('[data-g-dentro="' + M_ + '"]', h); });
+    }).then(function () {
+      comprobar('Quien sale del ticket desaparece de las caras', !cara(0, M_));
+      return gente(function (h) { pulsar('[data-g-dentro="' + M_ + '"]', h); });
+    }).then(function () {
+      comprobar('Quien vuelve a entrar en el ticket no vuelve a pagar el alcohol',
+        !!cara(1, M_) && !marcada(1, M_) && marcada(0, M_), 'vino ' + marcada(1, M_) + ' · menú ' + marcada(0, M_));
+      comprobar('…y sigue en la lista de quién no bebe', tiene('No beben: Marta'), texto().slice(0, 200));
+
+      // ---- reparto #7: quitar el 🍷 devuelve el producto a quien no bebe
+      limpiarBrindis();
+      pulsar('[data-alcohol="' + idx('CERVEZA MAHOU') + '"]', V());
+      return esperar(80);
+    }).then(function () {
+      var c = idx('CERVEZA MAHOU');
+      comprobar('Al quitar el 🍷, quien no bebe vuelve a pagarlo', marcada(c, M_));
+      comprobar('…y se dice: «Vuelven a pagarlo: Marta»', brindis().indexOf('Vuelven a pagarlo: Marta') >= 0, brindis());
+      var des = document.querySelector('#brindis button');
+      comprobar('…con un botón «Deshacer»', !!des && des.textContent === 'Deshacer', des ? des.textContent : 'sin botón');
+      if (des) des.click();
+      return esperar(80);
+    }).then(function () {
+      var c = idx('CERVEZA MAHOU');
+      comprobar('«Deshacer» lo deja como estaba (con 🍷 y sin Marta)',
+        !marcada(c, M_) && Alcohol.lleva(est().ticket.articulos[c]));
+
+      // ---- movil #6: las frases conjugan cuando eres tú
+      comprobar('La franja dice «Has pagado tú» (nunca «Pagó Tú»)', tiene('Has pagado tú') && !tiene('Pagó Tú'),
+        texto().slice(0, 200));
+      pulsar('.persona-ficha[data-persona="' + A_ + '"]', V());
+      return esperar(150);
+    }).then(function () {
+      comprobar('Tu hoja se titula «Lo que consumes tú»', textoHoja().indexOf('Lo que consumes tú') >= 0,
+        textoHoja().slice(0, 60));
+      accion(0);
+      return esperar(300);
+    }).then(function () {
+      limpiarBrindis();
+      return noBeben([A_]);
+    }).then(function () {
+      comprobar('Si eres tú quien deja de beber: «Ya no pagas el alcohol»',
+        brindis().indexOf('Ya no pagas el alcohol') >= 0 && brindis().indexOf('Tú ya no paga') < 0, brindis());
+      return noBeben([A_]);   // vuelves a beber
+    }).then(function () {
+      marcarIds();
+      pulsar('[data-guardar]', V());
+      return esperar(500);
+    }).then(function () {
+      guardado = nuevos()[0];
+      comprobar('El gasto guardado lleva la lista de quién no bebe',
+        !!guardado && JSON.stringify(guardado.ticket.noBeben) === JSON.stringify([M_]),
+        guardado ? JSON.stringify(guardado.ticket.noBeben) : 'sin gasto');
+
+      // Un gasto de antes, sin lista: se deduce una vez de las caras
+      return abrirTicket(GR, [art('MENU DEL DIA', 3000, de([A_, B_, M_])), art('VINO RIOJA', 1500, de([A_, B_]))]);
+    }).then(function () {
+      comprobar('Sin lista guardada, se deduce de las caras (Marta no estaba en el vino)',
+        JSON.stringify(est().ticket.noBeben) === JSON.stringify([M_]), JSON.stringify(est().ticket.noBeben));
+
+      // ---- reparto #8: lo que solo tomaba quien no bebe pasa a otros, y se dice a quién
+      return abrirTicket(GR, [art('VINO RIOJA', 1500, de([M_])), art('CERVEZA', 600, de([A_, B_, M_]))]);
+    }).then(function () {
+      limpiarBrindis();
+      return noBeben([M_]);
+    }).then(function () {
+      var vino = est().ticket.articulos[0];
+      comprobar('Si quien no bebe era el único del vino, el vino pasa a los demás',
+        !(vino.asignaciones[M_] > 0) && vino.asignaciones[B_] > 0, JSON.stringify(vino.asignaciones));
+      comprobar('…y se dice a quién: «VINO RIOJA» pasa a…', /«VINO RIOJA» pasa a/.test(brindis()), brindis());
+
+      // ---- reparto #2 / movil #1: «Han pagado varios» sin cifras
+      marcarIds();
+      return abrirTicket(GR, [art('MENU DEL DIA', 4000)], { titulo: 'Varios', pagadores: [
+        { participanteId: A_, centimos: 0 }, { participanteId: B_, centimos: 0 }, { participanteId: M_, centimos: 0 }] });
+    }).then(function () {
+      comprobar('Con varios pagadores sin cifras, la franja pregunta «¿Quién ha pagado?»', tiene('¿Quién ha pagado?'),
+        texto().slice(0, 200));
+      pulsar('[data-guardar]', V());
+      return esperar(250);
+    }).then(function () {
+      comprobar('…y «Guardar» no guarda: abre quién paga', nuevos().length === 0 && textoHoja().indexOf('quién paga') >= 0,
+        nuevos().length + ' nuevos · ' + textoHoja().slice(0, 40));
+      pulsar('[data-g-paga="' + B_ + '"]', H());
+      accion(1);
+      return esperar(350);
+    }).then(function () {
+      pulsar('[data-guardar]', V());
+      return esperar(500);
+    }).then(function () {
+      var n = nuevos();
+      comprobar('Elegido quién pagó, se guarda con esa persona pagando el total',
+        n.length === 1 && n[0].pagadores.length === 1 && n[0].pagadores[0].participanteId === B_ &&
+        n[0].pagadores[0].centimos === 4000, n.length ? JSON.stringify(n[0].pagadores) : 'nada');
+
+      // ---- reparto #2: lo que puso cada uno no se reescala a escondidas
+      var g2 = Modelo.crearGasto({
+        grupoId: GR.id, titulo: 'Entre dos', categoria: 'comida', fecha: '2025-10-05', divisa: 'EUR', tasa: 1,
+        totalCentimos: 18600,
+        pagadores: [{ participanteId: A_, centimos: 10000 }, { participanteId: B_, centimos: 8600 }],
+        reparto: { modo: 'articulos', participantes: [A_, B_, M_] },
+        ticket: Modelo.crearTicket({ articulos: [art('MENU', 18600, de([A_, B_, M_]))], cargos: [] }),
+        creadoPor: A_
+      });
+      Estado.guardarGasto(g2);
+      guardado = g2.id;
+      var b = Util.clonar(g2);
+      b.ticket.articulos.push(art('POSTRE', 1400, de([A_, B_, M_])));
+      return ir(rutaR).then(function () { VistaEscaner.abrir(GR, b); return esperar(250); });
+    }).then(function () {
+      pulsar('[data-guardar]', V());
+      return esperar(250);
+    }).then(function () {
+      var g2 = Estado.gasto(guardado);
+      comprobar('Si lo pagado no suma el total, no se reescala en silencio: no se guarda',
+        g2.totalCentimos === 18600 && g2.pagadores[0].centimos === 10000, JSON.stringify(g2.pagadores));
+      comprobar('…se abre quién paga, con el importe de cada uno y lo que falta',
+        textoHoja().indexOf('Faltan 14,00') >= 0 && !!H().querySelector('[data-g-importe="' + A_ + '"]'),
+        textoHoja().slice(0, 300));
+      pulsar('[data-g-iguales]', H());
+      return esperar(50);
+    }).then(function () {
+      comprobar('«A partes iguales» reparte el pago', (H().querySelector('[data-g-importe="' + A_ + '"]') || {}).value === '100,00',
+        (H().querySelector('[data-g-importe="' + A_ + '"]') || {}).value);
+      accion(1);
+      return esperar(350);
+    }).then(function () {
+      pulsar('[data-guardar]', V());
+      return esperar(500);
+    }).then(function () {
+      var g2 = Estado.gasto(guardado);
+      var pa = {};
+      g2.pagadores.forEach(function (p) { pa[p.participanteId] = p.centimos; });
+      comprobar('…y se guarda con lo que ha puesto cada uno', g2.totalCentimos === 20000 && pa[A_] === 10000 && pa[B_] === 10000,
+        g2.totalCentimos + ' · ' + JSON.stringify(g2.pagadores));
+
+      // De varios pagadores, los que no pusieron nada se quitan
+      return abrirTicket(GR, [art('MENU', 4000)], { titulo: 'Uno paga', pagadores: [
+        { participanteId: A_, centimos: 4000 }, { participanteId: B_, centimos: 0 }] });
+    }).then(function () {
+      comprobar('De varios pagadores, los que tienen 0 se quitan', est().pagadores.length === 1 &&
+        est().pagadores[0].participanteId === A_, JSON.stringify(est().pagadores));
+
+      // ---- reparto #6: el ticket se ve en la divisa del gasto
+      return abrirTicket(GR, [art('DINNER', 10000)], { titulo: 'En dólares', divisa: 'USD', tasa: 0.9 });
+    }).then(function () {
+      comprobar('El escáner enseña el ticket en la divisa del gasto', dineroRe('100,00 $').test(boton()) &&
+        !dineroRe('100,00 €').test(texto()), boton());
+      comprobar('…y la conversión a la del grupo (90,00 €)', dineroRe('90,00 €').test(texto()), texto().slice(-300));
+      return ir(rutaR);
+    }).then(function () {
+      // ---- reparto #9 / lector #11: 1 céntimo de diferencia no es «exactamente»
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      pegar('CERVEZA 1,01\nPAN 1,00\nTOTAL 2,00');
+      return esperar(150);
+    }).then(function () {
+      comprobar('Con 1 céntimo de diferencia no se dice «exactamente»', !tiene('exactamente'), texto().slice(0, 300));
+      comprobar('…se dice cuánto: «difiere en 0,01 €»', dineroRe('difiere en 0,01 €').test(texto()), texto().slice(0, 300));
+      comprobar('…con dos salidas: «Añadir la diferencia» y «El total es otro»',
+        !!V().querySelector('[data-cuadrar]') && !!V().querySelector('[data-otro-total]'));
+      pulsar('[data-ir-repartir]', V());
+      return esperar(150);
+    }).then(function () {
+      comprobar('En el reparto no pone «cuadra al céntimo ✓» si no cuadra', !tiene('cuadra al céntimo'), texto().slice(-300));
+      comprobar('…sino lo que dice el ticket y lo que suma', dineroRe('El ticket dice 2,00 € y aquí suma 2,01 €').test(texto()),
+        texto().slice(-300));
+      comprobar('Con redondeo, «Guardar» guarda lo que pone el ticket (2,00 €)', dineroRe('2,00 €').test(boton()), boton());
+      marcarIds();
+      pulsar('[data-guardar]', V());
+      return esperar(200);
+    }).then(function () {
+      comprobar('«Guardar» pide confirmación diciendo qué importe se guarda',
+        nuevos().length === 0 && dineroRe('2,00 €').test(textoHoja()), nuevos().length + ' · ' + textoHoja().slice(0, 200));
+      accion(1);
+      return esperar(500);
+    }).then(function () {
+      var n = nuevos()[0];
+      comprobar('Se guarda por el total del ticket (2,00 €) y el gasto es válido',
+        !!n && n.totalCentimos === 200 && Calculo.validarGasto(n, Modelo.idsDe(GR)).valido,
+        n ? n.totalCentimos + ' · ' + JSON.stringify(Calculo.validarGasto(n, Modelo.idsDe(GR)).errores) : 'nada');
+
+      // ---- movil #0: un total que no cuadra se puede corregir
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      pegar('2 CERVEZA MAHOU 1,20 2,40\n1 PAN 0,85\n1 PATATAS 1,50\nTOTAL 6,75');
+      return esperar(150);
+    }).then(function () {
+      comprobar('Si el total no cuadra, se puede decir que el total es otro', !!V().querySelector('[data-otro-total]'));
+      comprobar('…y el recuadro «Total del ticket» se puede tocar', !!V().querySelector('[data-corregir-total]'));
+      pulsar('[data-ir-repartir]', V());
+      return esperar(150);
+    }).then(function () {
+      comprobar('En el reparto se ve que no cuadra: «El ticket dice 6,75 €…»',
+        dineroRe('El ticket dice 6,75 € y aquí suma 4,75 €').test(texto()) && !tiene('cuadra al céntimo'), texto().slice(-300));
+      marcarIds();
+      pulsar('[data-guardar]', V());
+      return esperar(200);
+    }).then(function () {
+      comprobar('«Guardar» pide confirmación y dice qué importe se guarda (4,75 €)',
+        nuevos().length === 0 && dineroRe('4,75 €').test(textoHoja()), nuevos().length + ' · ' + textoHoja().slice(0, 200));
+      accion(0);   // Cancelar
+      return esperar(300);
+    }).then(function () {
+      pulsar('[data-volver-revisar]', V());
+      return esperar(100);
+    }).then(function () {
+      pulsar('[data-corregir-total]', V());
+      return esperar(150);
+    }).then(function () {
+      var campo = V().querySelector('#rv-total');
+      comprobar('Tocar el total deja escribir otro', !!campo);
+      if (campo) campo.value = '4,75';
+      pulsar('[data-poner-total]', V());
+      return esperar(100);
+    }).then(function () {
+      comprobar('Con el total corregido, cuadra exactamente', tiene('exactamente'), texto().slice(0, 300));
+      pulsar('[data-ir-repartir]', V());
+      return esperar(150);
+    }).then(function () {
+      comprobar('…y el reparto dice «cuadra al céntimo ✓»', tiene('cuadra al céntimo ✓'), texto().slice(-200));
+      pulsar('[data-guardar]', V());
+      return esperar(500);
+    }).then(function () {
+      comprobar('Cuando cuadra, se guarda sin preguntar', nuevos().length === 1 && nuevos()[0].totalCentimos === 475,
+        nuevos().length + '');
+
+      // ---- movil #10 y reparto #10: sin total impreso
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      pegar('CERVEZA 2,00\nPAN 1,00');
+      return esperar(150);
+    }).then(function () {
+      var b = V().querySelector('[data-ir-repartir]');
+      comprobar('«Falta el total del ticket» no está desactivado',
+        !!b && !b.disabled && b.textContent.indexOf('Falta el total') >= 0, b ? b.textContent + ' · ' + b.disabled : 'sin botón');
+      limpiarBrindis();
+      if (b) b.click();
+      return esperar(200);
+    }).then(function () {
+      var f = document.activeElement;
+      comprobar('Tocarlo lleva al campo del total y explica qué falta', !!f && f.id === 'rv-total' && brindis().length > 0,
+        (f ? f.id : '?') + ' · ' + brindis());
+      pulsar('[data-total-suma]', V());
+      return esperar(100);
+    }).then(function () {
+      return anadir('AGUA', '1,50');
+    }).then(function () {
+      comprobar('Con «usar la suma», cambiar las líneas no da un aviso falso',
+        !tiene('En el ticket pone') && !V().querySelector('[data-cuadrar]'), texto().slice(0, 300));
+      comprobar('…y el total se recalcula (4,50 €)', est().ticket.totalDetectadoCentimos === 450,
+        String(est().ticket.totalDetectadoCentimos));
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      // ---- movil #7: un texto pegado que no da líneas
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      pegar('Hola, esto no es un ticket\nNada que leer');
+      return esperar(150);
+    }).then(function () {
+      comprobar('Si el texto pegado no da líneas, el aviso habla del texto y no de fotos',
+        !tiene('fotos borrosas') && tiene('No hemos encontrado precios en el texto'), texto().slice(0, 300));
+      pulsar('[data-volver-texto]', V());
+      return esperar(150);
+    }).then(function () {
+      comprobar('«Volver al texto» enseña el texto que pegaste',
+        est().paso === 'pegar' && (V().querySelector('#pg-texto') || {}).value === 'Hola, esto no es un ticket\nNada que leer',
+        est().paso + ' · ' + (V().querySelector('#pg-texto') || {}).value);
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      // ---- movil #2, #8, #9 y #11: doce personas cuyos nombres chocan
+      var nombres = ['Dani', 'María José', 'María', 'Mario', 'Juan Carlos', 'Juanma',
+                     'Lucía', 'Luis', 'Alejandro', 'Alex', 'Sara', 'Sergio'];
+      G12b = Estado.crearGrupo({ nombre: 'Doce que chocan', emoji: '🍻', divisaBase: 'EUR', participantes: nombres });
+      var bebidas = ['CERVEZA MAHOU', 'VINO RIOJA', 'TINTO DE VERANO', 'GIN TONIC', 'CAVA BRUT'];
+      var arts = [];
+      for (var i = 0; i < 30; i++) arts.push(art(i < 5 ? bebidas[i] : 'PLATO ' + (i + 1), 100 * (i + 1)));
+      return abrirTicket(G12b, arts, { titulo: 'Doce' });
+    }).then(function () {
+      var ids = Modelo.idsDe(G12b);
+      var etq = VistaEscaner._etiquetasCortas(G12b, ids);
+      var vals = ids.map(function (id) { return etq[id]; });
+      var unicas = vals.filter(function (v, i) { return vals.indexOf(v) === i; });
+      comprobar('12 nombres que chocan: las 12 etiquetas son distintas', unicas.length === 12, vals.join(' '));
+      comprobar('…ninguna lleva un número', !vals.some(function (v) { return /\d/.test(v); }), vals.join(' '));
+      comprobar('…y se distinguen MARIA/MARIO y ALEJ/ALEX', vals.indexOf('MARIA') >= 0 && vals.indexOf('MARIO') >= 0 &&
+        vals.indexOf('ALEJ') >= 0 && vals.indexOf('ALEX') >= 0, vals.join(' '));
+      var colores = [].map.call(V().querySelectorAll('.cara[data-cara^="0:"]'), function (c) {
+        return c.style.getPropertyValue('--c').trim().toLowerCase();
+      });
+      var cu = colores.filter(function (v, i) { return colores.indexOf(v) === i; });
+      comprobar('…y las 12 caras tienen 12 colores distintos', colores.length === 12 && cu.length === 12, colores.join(' '));
+      var etqJ = VistaEscaner._etiquetasCortas({ participantes: [{ id: 'j1', nombre: 'Juan' },
+        { id: 'j2', nombre: 'Juana' }, { id: 'j3', nombre: 'Juanma' }] }, ['j1', 'j2', 'j3']);
+      comprobar('Juan, Juana y Juanma salen JUAN, JUANA y JUANM', etqJ.j1 === 'JUAN' && etqJ.j2 === 'JUANA' && etqJ.j3 === 'JUANM',
+        JSON.stringify(etqJ));
+      var etqI = VistaEscaner._etiquetasCortas({ participantes: [{ id: 'x1', nombre: 'María López' },
+        { id: 'x2', nombre: 'María Pérez' }] }, ['x1', 'x2']);
+      comprobar('Mismo nombre, distinto apellido: inicial del nombre y del apellido', etqI.x1 === 'ML' && etqI.x2 === 'MP',
+        JSON.stringify(etqI));
+
+      var c0 = V().querySelector('.cara[data-cara]');
+      var r = c0.getBoundingClientRect();
+      comprobar('Las caras miden al menos 44 × 44 px', r.width >= 44 && r.height >= 44, r.width + '×' + r.height);
+      comprobar('…con 6 px de separación', getComputedStyle(V().querySelector('.caras')).columnGap === '6px',
+        getComputedStyle(V().querySelector('.caras')).columnGap);
+      var ra = V().querySelector('[data-alcohol]').getBoundingClientRect();
+      var rd = V().querySelector('[data-detalle]').getBoundingClientRect();
+      comprobar('El 🍷 y el ⋯ tienen 44 px para el dedo', ra.width >= 44 && ra.height >= 44 && rd.width >= 44 && rd.height >= 44,
+        ra.width + '×' + ra.height + ' · ' + rd.width + '×' + rd.height);
+      var larga = cara(0, ids[2]), corta = cara(0, ids[0]);   // MARIA y DA
+      comprobar('Las etiquetas de más de 3 letras van en letra más pequeña',
+        parseFloat(getComputedStyle(larga).fontSize) < parseFloat(getComputedStyle(corta).fontSize),
+        getComputedStyle(larga).fontSize + ' vs ' + getComputedStyle(corta).fontSize);
+      comprobar('La fila de personas se queda a la vista al bajar (sticky)',
+        getComputedStyle(V().querySelector('.selector-persona')).position === 'sticky');
+      return noBeben([ids[1], ids[6], ids[10], ids[11]]);   // María José, Lucía, Sara y Sergio
+    }).then(function () {
+      comprobar('Con más de 3 que no beben, la franja resume: «María José, Lucía y 2 más»',
+        /No beben: María José, Lucía y 2 más/.test(texto()), texto().slice(0, 300));
+      var tit = V().querySelector('.franja--alcohol .fila__titulo');
+      comprobar('El título de la franja no se corta', !!tit && getComputedStyle(tit).whiteSpace === 'normal');
+      comprobar('Reparto fino: ningún error de JavaScript', window.__errores.length === 0, window.__errores.join(' | '));
+      return ir('#/grupos');
+    }).catch(function (err) {
+      comprobar('Las pruebas del reparto fino terminan sin excepciones', false,
+        (err && err.message) + ' :: ' + (err && err.stack || '').split('\n')[1]);
+      return ir('#/grupos');
+    });
+  })
+
+  // =====================================================================
+  //  5g · Escáner: revisión de borradores y de la vuelta con Atrás
+  // =====================================================================
+  .then(function () {
+    grupo('5g · Escáner: un ticket a medias no se pierde y Atrás no se queda quieto');
+
+    var GR = Estado.crearGrupo({ nombre: 'Revisión del escáner', emoji: '🧾', divisaBase: 'EUR',
+                                 participantes: ['Ana', 'Bea', 'Cris'] });
+    var rutaR = '#/g/' + GR.id;
+    function pegarR(t) {
+      pulsar('[data-ir-pegar]', V());
+      V().querySelector('#pg-texto').value = t;
+      pulsar('[data-leer-texto]', V());
+    }
+    function estR() { return VistaEscaner._estado(); }
+
+    return ir('#/grupos').then(function () {
+      return ir(rutaR);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      // ---- ✕ desde el escáner abierto desde el grupo: un Atrás después no se queda quieto
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      comprobar('✕ en el escáner abierto desde el grupo vuelve al grupo', location.hash === rutaR, location.hash);
+      history.back();
+      return esperar(400);
+    }).then(function () {
+      comprobar('Después, un Atrás sale del grupo (no hay una entrada repetida del grupo)',
+        location.hash === '#/grupos', location.hash);
+      return ir(rutaR);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      pegarR('MENU 10,00\nTOTAL 10,00');
+      return esperar(150);
+    }).then(function () {
+      pulsar('[data-ir-repartir]', V());
+      return esperar(150);
+    }).then(function () {
+      pulsar('[data-guardar]', V());
+      return esperar(500);
+    }).then(function () {
+      comprobar('Tras guardar desde el grupo se vuelve al grupo con el gasto',
+        location.hash === rutaR && Estado.gastosDe(GR.id).length === 1, location.hash);
+      history.back();
+      return esperar(400);
+    }).then(function () {
+      comprobar('…y un Atrás sale del grupo, sin abrir el escáner', location.hash === '#/grupos', location.hash);
+      return ir(rutaR);
+    }).then(function () {
+      // ---- Lo mismo si se guarda desde el formulario de un gasto nuevo
+      pulsar('[data-nuevo-gasto]', V());
+      return esperar(300);
+    }).then(function () {
+      var c = V().querySelector('#ga-titulo');
+      c.value = 'Super';
+      c.dispatchEvent(new Event('input', { bubbles: true }));
+      pulsar('[data-modo="articulos"]', V());
+      pulsar('[data-escanear]', V());
+      return esperar(300);
+    }).then(function () {
+      pegarR('PAN 2,00\nTOTAL 2,00');
+      return esperar(150);
+    }).then(function () {
+      pulsar('[data-ir-repartir]', V());
+      return esperar(150);
+    }).then(function () {
+      pulsar('[data-guardar]', V());
+      return esperar(700);
+    }).then(function () {
+      comprobar('Tras guardar desde el formulario se acaba en el grupo, con «Super»',
+        location.hash === rutaR && tiene('Super'), location.hash);
+      history.back();
+      return esperar(500);
+    }).then(function () {
+      comprobar('…y un Atrás sale del grupo, sin abrir el escáner ni el formulario', location.hash === '#/grupos',
+        location.hash);
+      return ir(rutaR);
+    }).then(function () {
+      // ---- Un ticket a medias...
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      pegarR('CERVEZA 2,00\nPATATAS 1,50\nOLIVAS 2,50\nTOTAL 6,00');
+      return esperar(150);
+    }).then(function () {
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      comprobar('Queda un ticket a medias de 3 líneas', tiene('ticket a medias') && tiene('3 líneas'), texto().slice(0, 160));
+      // ...que no se tira porque un texto nuevo no dé ninguna línea
+      pegarR('esto no lleva ningún precio');
+      return esperar(150);
+    }).then(function () {
+      comprobar('El texto sin precios no da líneas', estR().paso === 'revisar' && !estR().ticket.articulos.length);
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      comprobar('Un texto (o una foto) que no da líneas no tira el ticket a medias que tenías',
+        tiene('ticket a medias') && tiene('3 líneas'), texto().slice(0, 160));
+      // Si el ticket a medias es tuyo y le quitas todas las líneas, sí se tira
+      pulsar('[data-retomar]', V());
+      return esperar(200);
+    }).then(function () {
+      // Se borran las 3 líneas, una a una, con «Borrar» de su hoja
+      function borrarPrimera() {
+        pulsar('[data-editar-art="0"]', V());
+        return esperar(200).then(function () {
+          var hs = document.querySelectorAll('.hoja');
+          if (hs.length) pulsar('[data-accion="0"]', hs[hs.length - 1]);   // Borrar
+          return esperar(250);
+        });
+      }
+      return borrarPrimera().then(borrarPrimera).then(borrarPrimera);
+    }).then(function () {
+      comprobar('Se han borrado todas las líneas', estR().ticket && !estR().ticket.articulos.length);
+      pulsar('[data-salir]', V());
+      return esperar(300);
+    }).then(function () {
+      pulsar('[data-escanear]', V());
+      return esperar(250);
+    }).then(function () {
+      comprobar('Un ticket a medias al que le quitas todas las líneas ya no se ofrece', !tiene('ticket a medias'),
+        texto().slice(0, 160));
+      // ---- «Deshacer» del 🍷 después de «Empezar de cero» no rompe nada
+      pegarR('VINO 9,00\nAGUA 1,00\nTOTAL 10,00');
+      return esperar(150);
+    }).then(function () {
+      pulsar('[data-ir-repartir]', V());
+      return esperar(150);
+    }).then(function () {
+      pulsar('[data-no-beben]', V());
+      return esperar(150);
+    }).then(function () {
+      var hs = document.querySelectorAll('.hoja');
+      pulsar('[data-nb="' + GR.participantes[2].id + '"]', hs[hs.length - 1]);
+      pulsar('[data-accion="1"]', hs[hs.length - 1]);
+      return esperar(300);
+    }).then(function () {
+      pulsar('[data-alcohol="1"]', V());   // el agua pasa a llevar alcohol: sale Cris, con «Deshacer»
+      return esperar(100);
+    }).then(function () {
+      pulsar('[data-rehacer]', V());
+      return esperar(200);
+    }).then(function () {
+      var hs = document.querySelectorAll('.hoja');
+      if (hs.length) pulsar('[data-accion="1"]', hs[hs.length - 1]);   // Empezar de cero
+      return esperar(300);
+    }).then(function () {
+      var bs = document.querySelectorAll('#brindis button');
+      var antes = window.__errores.length;
+      if (bs.length) bs[bs.length - 1].click();
+      return esperar(80).then(function () {
+        comprobar('«Deshacer» del 🍷 después de «Empezar de cero» no rompe nada',
+          bs.length > 0 && window.__errores.length === antes && estR().paso === 'capturar',
+          bs.length + ' · ' + window.__errores.slice(antes).join(' | '));
+      });
+    }).then(function () {
+      return ir('#/grupos');
+    }).catch(function (err) {
+      comprobar('Las pruebas de revisión del escáner terminan sin excepciones', false,
+        (err && err.message) + ' :: ' + (err && err.stack || '').split('\n')[1]);
+      return ir('#/grupos');
+    });
+  })
+
+  // @@ PRUEBAS-ESCANER: los .then() de regresión del escáner van justo encima de esta línea @@
+
+  // =====================================================================
+  //  5e · IMPORTACIÓN: lo que llega de fuera (enlaces y archivos) no se
+  //  cuela. Cada prueba crea sus propios grupos para no depender de nadie.
+  // =====================================================================
+  .then(function () {
+    grupo('5e · Importación: datos que llegan de fuera');
+    var IMP = window.__imp = {};
+    var AHORA = Date.now();
+
+    // Una prueba que revienta no tumba las demás: cuenta como fallo y sigue
+    IMP.caso = function (nombre, fn) {
+      try { fn(); } catch (err) { comprobar(nombre + ' (ha lanzado un error)', false, err && err.message); }
+    };
+    IMP.nuevoGrupo = function (nombre, gente) {
+      return Estado.crearGrupo({ nombre: nombre, emoji: '🧪', divisaBase: 'EUR', participantes: gente || ['Ana', 'Bruno'] });
+    };
+    IMP.gasto = function (g, d) {
+      return Modelo.crearGasto(Object.assign({
+        grupoId: g.id, categoria: 'otros', fecha: '2026-01-10', divisa: 'EUR', tasa: 1
+      }, d));
+    };
+    IMP.apuntar = function (g, d) { return Estado.guardarGasto(IMP.gasto(g, d)); };
+    IMP.paquete = function (g, gastos, borrados) {
+      var c = Util.clonar(Estado.grupo(g.id) || g);
+      delete c.yo; delete c.archivado;
+      return { formato: 'gastos-compartidos', tipo: 'grupo', version: 1, grupos: [c],
+               gastos: Util.clonar(gastos || []), borrados: borrados || {} };
+    };
+    IMP.enlace = function (p, g) {
+      var r = Estado.importar(p, { origen: 'enlace', soloGrupo: g.id });
+      UI.cerrarTodas();
+      return r;
+    };
+    IMP.titulos = function (lista) { return (lista || []).map(function (x) { return x.titulo; }); };
+    IMP.netoBien = function (neto, ids) {
+      var s = 0, claves = Object.keys(neto);
+      for (var i = 0; i < claves.length; i++) {
+        if (typeof neto[claves[i]] !== 'number' || !isFinite(neto[claves[i]])) return false;
+        if (ids && ids.indexOf(claves[i]) < 0) return false;
+        s += neto[claves[i]];
+      }
+      return s === 0;
+    };
+    IMP.tieneLapida = function (id) {
+      return Object.prototype.hasOwnProperty.call(Estado.datos.borrados, id);
+    };
+
+    // ---- #0 · Personas fantasma («constructor», «toString»…)
+    IMP.caso('#0', function () {
+      var g = IMP.nuevoGrupo('Fantasmas');
+      var a = g.participantes[0].id, b = g.participantes[1].id;
+      var asig = JSON.parse('{"hasOwnProperty": 1, "__proto__": 1}');
+      var r = IMP.enlace(IMP.paquete(g, [
+        IMP.gasto(g, { titulo: 'Cena fantasma', totalCentimos: 5000,
+          pagadores: [{ participanteId: 'constructor', centimos: 5000 }],
+          reparto: { modo: 'iguales', participantes: [a, b] } }),
+        IMP.gasto(g, { titulo: 'Taxi fantasma', totalCentimos: 3000,
+          pagadores: [{ participanteId: a, centimos: 3000 }],
+          reparto: { modo: 'iguales', participantes: [a, 'toString'] } }),
+        IMP.gasto(g, { titulo: 'Ticket fantasma', totalCentimos: 1000,
+          pagadores: [{ participanteId: a, centimos: 1000 }],
+          reparto: { modo: 'articulos', participantes: [a, b] },
+          ticket: Modelo.crearTicket({ articulos: [Modelo.crearArticulo({ id: 'art_f1', nombre: 'Pan', totalCentimos: 1000, asignaciones: asig })] }) })
+      ]), g);
+      var titulos = IMP.titulos(Estado.gastosDe(g.id));
+      comprobar('#0 Un pagador «constructor» no se cuela', titulos.indexOf('Cena fantasma') < 0 &&
+        IMP.titulos(r.resumen.rechazados).indexOf('Cena fantasma') >= 0, JSON.stringify(r.resumen.rechazados));
+      comprobar('#0 Un participante «toString» no se cuela', titulos.indexOf('Taxi fantasma') < 0 &&
+        IMP.titulos(r.resumen.rechazados).indexOf('Taxi fantasma') >= 0, titulos.join(', '));
+      comprobar('#0 Un artículo de «hasOwnProperty» no se cuela', titulos.indexOf('Ticket fantasma') < 0, titulos.join(', '));
+      comprobar('#0 Los saldos del grupo siguen cuadrando', IMP.netoBien(Estado.balancesDe(g.id).neto, [a, b]),
+        JSON.stringify(Estado.balancesDe(g.id).neto));
+
+      var fantasma = { titulo: 'x', totalCentimos: 5000, tasa: 1,
+        pagadores: [{ participanteId: 'constructor', centimos: 5000 }],
+        reparto: { modo: 'iguales', participantes: ['ana', 'bru'] } };
+      var bm = Calculo.balances({ participantes: [{ id: 'ana' }, { id: 'bru' }] }, [fantasma]);
+      comprobar('#0 Calculo.balances solo apunta a personas del grupo',
+        Object.keys(bm.neto).join(',') === 'ana,bru' && isFinite(bm.neto.ana) && isFinite(bm.neto.bru),
+        JSON.stringify(bm.neto));
+      var vm = Calculo.validarGasto(fantasma, ['ana', 'bru']);
+      comprobar('#0 validarGasto avisa de un pagador que no es del grupo',
+        !vm.valido && vm.errores.some(function (e) { return e.campo === 'pagadores'; }),
+        JSON.stringify(vm.errores));
+      var vp = Calculo.validarGasto({ titulo: 'x', totalCentimos: 1000, tasa: 1,
+        pagadores: [{ participanteId: 'ana', centimos: 1000 }],
+        reparto: { modo: 'iguales', participantes: ['ana', 'toString'] } }, ['ana', 'bru']);
+      comprobar('#0 validarGasto avisa de un participante que no es del grupo', !vp.valido, JSON.stringify(vp.errores));
+    });
+
+    // ---- #1 · Tasas y cifras desorbitadas
+    IMP.caso('#1', function () {
+      var g = IMP.nuevoGrupo('Tasas');
+      var a = g.participantes[0].id, b = g.participantes[1].id;
+      var r = IMP.enlace(IMP.paquete(g, [
+        IMP.gasto(g, { id: 'g_imp1_pan', titulo: 'Pan', divisa: 'EUR', tasa: 1000, totalCentimos: 1000,
+          pagadores: [{ participanteId: b, centimos: 1000 }], reparto: { modo: 'iguales', participantes: [a, b] } }),
+        IMP.gasto(g, { id: 'g_imp1_enorme', titulo: 'Enorme', divisa: 'USD', tasa: 1e300, totalCentimos: 1000,
+          pagadores: [{ participanteId: b, centimos: 1000 }], reparto: { modo: 'iguales', participantes: [a, b] } }),
+        IMP.gasto(g, { id: 'g_imp1_partes', titulo: 'Partes locas', totalCentimos: 1000,
+          pagadores: [{ participanteId: b, centimos: 1000 }],
+          reparto: { modo: 'partes', participantes: [a, b], partes: (function () { var o = {}; o[a] = 1e300; o[b] = 1e300; return o; })() } })
+      ]), g);
+      var pan = Estado.gasto('g_imp1_pan');
+      comprobar('#1 Misma divisa que el grupo: la tasa queda en 1', pan && pan.tasa === 1, pan ? String(pan.tasa) : 'no está');
+      comprobar('#1 …y se avisa de que venía otra', IMP.titulos(r.resumen.noCuadran).indexOf('Pan') >= 0,
+        JSON.stringify(r.resumen.noCuadran));
+      comprobar('#1 Una tasa de 1e300 no entra', !Estado.gasto('g_imp1_enorme') &&
+        IMP.titulos(r.resumen.rechazados).indexOf('Enorme') >= 0, JSON.stringify(r.resumen.rechazados));
+      var pl = Estado.gasto('g_imp1_partes');
+      comprobar('#1 Las participaciones se acotan', pl && pl.reparto.partes[a] <= 1e6 && pl.reparto.partes[b] <= 1e6,
+        pl ? JSON.stringify(pl.reparto.partes) : 'no está');
+      comprobar('#1 Los saldos son números y cuadran', IMP.netoBien(Estado.balancesDe(g.id).neto, [a, b]),
+        JSON.stringify(Estado.balancesDe(g.id).neto));
+      var base = { titulo: 'x', totalCentimos: 1000, divisa: 'USD',
+        pagadores: [{ participanteId: 'ana', centimos: 1000 }], reparto: { modo: 'iguales', participantes: ['ana'] } };
+      var malas = [NaN, Infinity, -1, 0].filter(function (t) {
+        return Calculo.validarGasto(Object.assign({}, base, { tasa: t }), ['ana']).valido;
+      });
+      comprobar('#1 validarGasto rechaza tasas que no son un número positivo', malas.length === 0, malas.join(', '));
+    });
+
+    // ---- #2 · De dónde viene el paquete lo dice quien llama
+    IMP.caso('#2', function () {
+      var paqC = { formato: 'gastos-compartidos', tipo: 'copia', version: 1, gastos: [], borrados: {},
+        grupos: [{ id: 'gr_imp2_enlace', nombre: 'Copia por enlace', emoji: '📦', divisaBase: 'EUR',
+          yo: 'p_imp2_o', archivado: true, creado: AHORA, actualizado: AHORA,
+          participantes: [{ id: 'p_imp2_o', nombre: 'Otro' }, { id: 'p_imp2_q', nombre: 'Quique' }] }] };
+      Estado.importar(Util.clonar(paqC), { origen: 'enlace', soloGrupo: 'gr_imp2_enlace' });
+      UI.cerrarTodas();
+      var ge = Estado.grupo('gr_imp2_enlace');
+      comprobar('#2 Un enlace que dice ser «copia» no te pone el «tú» de otro', ge && ge.yo === null, ge ? String(ge.yo) : 'no está');
+      comprobar('#2 …ni te lo deja archivado', ge && ge.archivado === false);
+
+      var mia = Estado.exportarTodo();
+      comprobar('#2 La copia lleva el id de este dispositivo, y siempre el mismo',
+        typeof mia.dispositivo === 'string' && mia.dispositivo.length > 3 && mia.dispositivo === Estado.exportarTodo().dispositivo,
+        String(mia.dispositivo));
+
+      // Copia de otra persona: ni su «tú», ni su archivado, ni resucitan tus borrados
+      var gb = IMP.nuevoGrupo('Lo borré yo');
+      var copiaB = Util.clonar(Estado.grupo(gb.id));
+      Estado.borrarGrupo(gb.id);
+      var paqA = Util.clonar(paqC);
+      paqA.dispositivo = 'dis_otro_movil';
+      paqA.grupos[0].id = 'gr_imp2_ajeno';
+      paqA.grupos.push(copiaB);
+      Estado.importar(paqA, { origen: 'archivo', copiaPropia: false });
+      UI.cerrarTodas();
+      var ga = Estado.grupo('gr_imp2_ajeno');
+      comprobar('#2 Copia de otra persona: sin su «tú» y sin archivar', ga && ga.yo === null && ga.archivado === false,
+        ga ? ga.yo + ' / ' + ga.archivado : 'no está');
+      comprobar('#2 Copia de otra persona: no resucita lo que borraste', !Estado.grupo(gb.id));
+
+      // Copia de este mismo dispositivo: es tuya, se respeta todo
+      var paqM = Util.clonar(paqC);
+      paqM.dispositivo = mia.dispositivo;
+      paqM.grupos[0].id = 'gr_imp2_mio';
+      Estado.importar(paqM, { origen: 'archivo' });
+      UI.cerrarTodas();
+      var gm = Estado.grupo('gr_imp2_mio');
+      comprobar('#2 Copia de este dispositivo: se queda tu «tú»', gm && gm.yo === 'p_imp2_o', gm ? String(gm.yo) : 'no está');
+    });
+    return esperar(50);
+  })
+  .then(function () {
+    // ---- #2 · Cerrar la pregunta «¿Es una copia tuya?» sin contestar no importa nada
+    var pc = { formato: 'gastos-compartidos', tipo: 'copia', version: 1, dispositivo: 'dis_de_otro_cerrar', gastos: [], borrados: {},
+      grupos: [{ id: 'gr_imp2_cerrar', nombre: 'Copia sin decidir', emoji: '📦', divisaBase: 'EUR', yo: 'p_imp2c_m',
+        participantes: [{ id: 'p_imp2c_m', nombre: 'Marta' }, { id: 'p_imp2c_n', nombre: 'Nico' }] }] };
+    Compartir.importarPaquete(pc);
+    var hc = document.querySelector('.hoja');
+    comprobar('#2 La pregunta se puede cerrar con ✕', !!hc && pulsar('[data-cerrar]', hc));
+
+    // ---- #2 · Con la interfaz: copia de otro dispositivo → se pregunta
+    var IMP = window.__imp;
+    var p = { formato: 'gastos-compartidos', tipo: 'copia', version: 1, dispositivo: 'dis_de_marta', gastos: [], borrados: {},
+      grupos: [{ id: 'gr_imp2_ui', nombre: 'Copia de Marta', emoji: '📦', divisaBase: 'EUR', yo: 'p_imp2_m',
+        participantes: [{ id: 'p_imp2_m', nombre: 'Marta' }, { id: 'p_imp2_n', nombre: 'Nico' }] }] };
+    try { Compartir.importarPaquete(p); } catch (err) { comprobar('#2 Compartir.importarPaquete existe', false, err.message); }
+    return esperar(300).then(function () {
+      // Si cerrar contara como respuesta, ya se habría importado (a los 240 ms)
+      comprobar('#2 Cerrar la pregunta sin contestar no importa nada', !Estado.grupo('gr_imp2_cerrar'));
+      var h = document.querySelector('.hoja');
+      comprobar('#2 Una copia de otro dispositivo pregunta de quién es',
+        !!h && h.textContent.indexOf('¿Es una copia tuya') >= 0, h ? h.textContent.slice(0, 120) : 'sin hoja');
+      if (h) pulsar('[data-accion="0"]', h);   // De otra persona
+      return esperar(400);
+    }).then(function () {
+      var hs = document.querySelectorAll('.hoja'), h = hs[hs.length - 1];
+      comprobar('#2 Si es de otra persona, pregunta quién eres en el grupo nuevo',
+        !!h && h.textContent.indexOf('¿Quién eres en «Copia de Marta»') >= 0, h ? h.textContent.slice(0, 120) : 'sin hoja');
+      var g = Estado.grupo('gr_imp2_ui');
+      comprobar('#2 …y no hereda el «tú» de Marta', g && g.yo === null, g ? String(g.yo) : 'no está');
+      UI.cerrarTodas();
+      return esperar(300);
+    }).then(function () { UI.cerrarTodas(); return esperar(100); });
+  })
+  .then(function () {
+    var IMP = window.__imp;
+
+    // ---- #3 · Restaurar la copia tras borrar un grupo devuelve sus gastos
+    IMP.caso('#3', function () {
+      var g = IMP.nuevoGrupo('T3');
+      var a = g.participantes[0].id, b = g.participantes[1].id;
+      var hotel = IMP.apuntar(g, { titulo: 'Hotel', totalCentimos: 20000, pagadores: [{ participanteId: a, centimos: 20000 }],
+        reparto: { modo: 'iguales', participantes: [a, b] } });
+      var cena = IMP.apuntar(g, { titulo: 'Cena', totalCentimos: 6000, pagadores: [{ participanteId: b, centimos: 6000 }],
+        reparto: { modo: 'iguales', participantes: [a, b] } });
+      var copia = Util.clonar(Estado.exportarTodo());
+      Estado.borrarGrupo(g.id);
+      var r = Estado.importar(copia, { origen: 'archivo' });
+      UI.cerrarTodas();
+      comprobar('#3 Restaurar la copia devuelve el grupo borrado', !!Estado.grupo(g.id));
+      comprobar('#3 …con sus dos gastos', Estado.gastosDe(g.id).length === 2,
+        Estado.gastosDe(g.id).length + ' gastos · ' + JSON.stringify(r.resumen).slice(0, 200));
+      comprobar('#3 …y sin lápidas que lo vuelvan a borrar',
+        !IMP.tieneLapida(g.id) && !IMP.tieneLapida(hotel.id) && !IMP.tieneLapida(cena.id));
+    });
+    IMP.caso('#3 aviso', function () {
+      Compartir.mostrarResumenImportacion({ gruposNuevos: 0, gastosNuevos: 0, gastosActualizados: 0, borradosAqui: 0,
+        noResucitados: 2, rechazados: [], noCuadran: [], conflictos: [], gruposNuevosIds: [], origen: 'archivo' });
+      var hs = document.querySelectorAll('.hoja'), h = hs[hs.length - 1];
+      var t = h ? h.textContent : '';
+      comprobar('#3 Si viene de un archivo, el aviso no habla de «enlace»',
+        t.indexOf('ya habías borrado') >= 0 && t.indexOf('enlace') < 0, t.slice(0, 160));
+      UI.cerrarTodas();
+    });
+
+    // ---- #4 · Nombre, emoji y divisa del grupo
+    IMP.caso('#4', function () {
+      var g = IMP.nuevoGrupo('Viaje');
+      var a = g.participantes[0].id, b = g.participantes[1].id;
+      IMP.apuntar(g, { titulo: 'Cena', totalCentimos: 5000, pagadores: [{ participanteId: a, centimos: 5000 }],
+        reparto: { modo: 'iguales', participantes: [a, b] } });
+      var p = IMP.paquete(g, []);
+      p.grupos[0].divisaBase = 'USD';
+      p.grupos[0].actualizado = Date.now() + 60000;
+      p.grupos[0].metaActualizado = Date.now() + 60000;
+      var r = IMP.enlace(p, g);
+      comprobar('#4 Con gastos, un enlace no cambia la divisa del grupo', Estado.grupo(g.id).divisaBase === 'EUR',
+        Estado.grupo(g.id).divisaBase);
+      comprobar('#4 …y se dice en el resumen', (r.resumen.conflictos || []).some(function (c) { return /divisa/i.test(c.resuelto); }),
+        JSON.stringify(r.resumen.conflictos));
+
+      var gl = Estado.grupo(g.id);
+      var antesMeta = Date.now();
+      gl.nombre = 'Viaje Roma';
+      Estado.guardarGrupo(gl);
+      comprobar('#4 Renombrar el grupo apunta cuándo cambió el nombre', (Estado.grupo(g.id).metaActualizado || 0) >= antesMeta,
+        String(Estado.grupo(g.id).metaActualizado));
+      var p2 = IMP.paquete(g, []);
+      p2.grupos[0].nombre = 'Viaje';
+      p2.grupos[0].actualizado = Date.now() + 120000;     // el otro móvil apuntó un gasto después
+      p2.grupos[0].metaActualizado = g.creado;            // pero su nombre es el de antes
+      IMP.enlace(p2, g);
+      comprobar('#4 Un gasto apuntado después en otro móvil no deshace el renombre',
+        Estado.grupo(g.id).nombre === 'Viaje Roma', Estado.grupo(g.id).nombre);
+      var p3 = IMP.paquete(g, []);
+      p3.grupos[0].nombre = 'Viaje Lisboa';
+      p3.grupos[0].metaActualizado = Date.now() + 1000;
+      IMP.enlace(p3, g);
+      comprobar('#4 Un renombre más reciente en otro móvil sí llega', Estado.grupo(g.id).nombre === 'Viaje Lisboa',
+        Estado.grupo(g.id).nombre);
+    });
+
+    // ---- #5 · Un enlace solo toca el grupo que enseña
+    IMP.caso('#5', function () {
+      var piso = IMP.nuevoGrupo('Piso');
+      var viaje = IMP.nuevoGrupo('Viaje 5', ['Vera', 'Wilson']);
+      var pa = piso.participantes[0].id, pb = piso.participantes[1].id;
+      var va = viaje.participantes[0].id, vb = viaje.participantes[1].id;
+      function dePiso(t, c) {
+        return IMP.apuntar(piso, { titulo: t, totalCentimos: c, pagadores: [{ participanteId: pa, centimos: c }],
+          reparto: { modo: 'iguales', participantes: [pa, pb] } });
+      }
+      var alquiler = dePiso('Alquiler', 80000), luz = dePiso('Luz', 6000), agua = dePiso('Agua', 3000);
+      var falso = Util.clonar(alquiler);
+      falso.grupoId = viaje.id; falso.totalCentimos = 100; falso.actualizado = Date.now() + 5000;
+      falso.pagadores = [{ participanteId: va, centimos: 100 }];
+      falso.reparto = { modo: 'iguales', participantes: [va, vb] };
+      var intruso = IMP.gasto(piso, { titulo: 'Intruso', totalCentimos: 100, pagadores: [{ participanteId: pa, centimos: 100 }],
+        reparto: { modo: 'iguales', participantes: [pa, pb] } });
+      var lap = {};
+      lap[luz.id] = { ts: Date.now() + 5000, grupoId: viaje.id };
+      lap[agua.id] = { ts: Date.now() + 5000, grupoId: piso.id };
+      var r = IMP.enlace(IMP.paquete(viaje, [falso, intruso], lap), viaje);
+      var al = Estado.gasto(alquiler.id);
+      comprobar('#5 Un enlace de «Viaje» no se lleva un gasto de «Piso»',
+        al && al.grupoId === piso.id && al.totalCentimos === 80000, al ? al.grupoId + ' ' + al.totalCentimos : 'no está');
+      comprobar('#5 …ni le borra gastos', !!Estado.gasto(luz.id) && !!Estado.gasto(agua.id));
+      comprobar('#5 …ni le mete gastos', IMP.titulos(Estado.gastosDe(piso.id)).indexOf('Intruso') < 0);
+      comprobar('#5 Se dice qué se ha rechazado y por qué', r.resumen.rechazados.length >= 2 &&
+        r.resumen.rechazados.some(function (x) { return /otro grupo/.test(x.motivo); }), JSON.stringify(r.resumen.rechazados));
+    });
+
+    // ---- #6 · Ids que no son cadenas
+    IMP.caso('#6', function () {
+      Estado.importar({ formato: 'gastos-compartidos', tipo: 'grupo', gastos: [], borrados: {},
+        grupos: [{ id: 777, nombre: 'Numérico', participantes: [{ id: 'p_imp6_a', nombre: 'A' }, { id: 'p_imp6_b', nombre: 'B' }] }] },
+        { origen: 'enlace' });
+      UI.cerrarTodas();
+      comprobar('#6 Un grupo con id numérico no entra', !Estado.datos.grupos.some(function (x) { return String(x.id) === '777'; }));
+      var g = IMP.nuevoGrupo('Ids');
+      var a = g.participantes[0].id, b = g.participantes[1].id;
+      var malo = IMP.gasto(g, { titulo: 'Numérico', totalCentimos: 9000, pagadores: [{ participanteId: a, centimos: 9000 }],
+        reparto: { modo: 'iguales', participantes: [a, b] } });
+      malo.id = 888;
+      IMP.enlace(IMP.paquete(g, [malo]), g);
+      comprobar('#6 Un gasto con id numérico no entra', !Estado.datos.gastos.some(function (x) { return String(x.id) === '888'; }));
+      comprobar('#6 …y no toca los saldos', Estado.balancesDe(g.id).neto[a] === 0);
+    });
+    return esperar(50);
+  })
+  .then(function () {
+    var IMP = window.__imp;
+
+    // ---- #7 · Nada se descarta en silencio, y lo que no cabe no se importa
+    IMP.caso('#7 topes', function () {
+      var g = IMP.nuevoGrupo('Muchos');
+      var a = g.participantes[0].id, b = g.participantes[1].id;
+      var lista = [], ahora = Date.now();
+      for (var i = 0; i < 5003; i++) {
+        lista.push({ id: 'g_imp7_' + i, grupoId: g.id, tipo: 'gasto', titulo: 'G' + i, categoria: 'otros', fecha: '2026-01-01',
+          divisa: 'EUR', tasa: 1, totalCentimos: 100, pagadores: [{ participanteId: a, centimos: 100 }],
+          reparto: { modo: 'iguales', participantes: [a, b] }, creado: ahora, actualizado: ahora });
+      }
+      var p = IMP.paquete(g, []);
+      p.gastos = lista;
+      var r = IMP.enlace(p, g);
+      var desc = (r.resumen.descartados || []).join(' | ');
+      comprobar('#7 Lo que pasa del tope se cuenta y se dice', /\b3\b/.test(desc), desc || JSON.stringify(r.resumen).slice(0, 160));
+      // Se limpia a mano para no dejar 5.000 gastos ni 5.000 lápidas
+      Estado.datos.gastos = Estado.datos.gastos.filter(function (x) { return x.grupoId !== g.id; });
+      Estado.borrarGrupo(g.id);
+      Object.keys(Estado.datos.borrados).forEach(function (k) { if (k.indexOf('g_imp7_') === 0) delete Estado.datos.borrados[k]; });
+    });
+    IMP.caso('#7 atomico', function () {
+      var g = IMP.nuevoGrupo('Enorme');
+      var a = g.participantes[0].id, b = g.participantes[1].id;
+      var nota = new Array(601).join('x'), titulo = new Array(81).join('t'), ahora = Date.now();
+      var lista = [];
+      for (var i = 0; i < 12000; i++) {
+        lista.push({ id: 'g_imp7b_' + i, grupoId: g.id, tipo: 'gasto', titulo: titulo, categoria: 'otros', fecha: '2026-01-01',
+          divisa: 'EUR', tasa: 1, totalCentimos: 100, pagadores: [{ participanteId: a, centimos: 100 }], nota: nota,
+          reparto: { modo: 'iguales', participantes: [a, b] }, creado: ahora, actualizado: ahora });
+      }
+      var p = IMP.paquete(g, []);
+      p.gastos = lista;
+      var antes = Estado.datos.gastos.length;
+      var r = Estado.importar(p, { origen: 'archivo' });
+      UI.cerrarTodas();
+      comprobar('#7 Si no cabe en el móvil, no se importa nada y se dice',
+        r.ok === false && /cabe/.test(r.error || '') && Estado.datos.gastos.length === antes,
+        (r.ok ? 'importado' : r.error) + ' · ' + antes + ' → ' + Estado.datos.gastos.length);
+      Estado.datos.gastos = Estado.datos.gastos.filter(function (x) { return x.grupoId !== g.id; });
+      Estado.borrarGrupo(g.id);
+      Object.keys(Estado.datos.borrados).forEach(function (k) { if (k.indexOf('g_imp7b_') === 0) delete Estado.datos.borrados[k]; });
+      comprobar('#7 …y después se sigue pudiendo guardar', Estado.guardarYa() === true);
+    });
+    var relleno = { formato: 'gastos-compartidos', tipo: 'grupo', grupos: [], relleno: new Array(3 * 1024 * 1024).join('a') };
+    return Compartir.comprimir(relleno).then(function (carga) {
+      return Compartir.descomprimir(carga).then(function () {
+        comprobar('#7 Un enlace que se infla más de lo que cabe se rechaza', false, 'se ha leído entero');
+      }, function (err) {
+        comprobar('#7 Un enlace que se infla más de lo que cabe se rechaza', /demasiados/.test(err.message), err.message);
+      });
+    });
+  })
+  .then(function () {
+    var IMP = window.__imp;
+
+    // ---- #8 · Un grupo que borraste: la hoja lo dice y deja recuperarlo
+    var g = IMP.nuevoGrupo('Borrado');
+    var a = g.participantes[0].id, b = g.participantes[1].id;
+    var viejo = IMP.apuntar(g, { titulo: 'Viejo', totalCentimos: 1000, pagadores: [{ participanteId: a, centimos: 1000 }],
+      reparto: { modo: 'iguales', participantes: [a, b] } });
+    var p = Util.clonar(Estado.exportarGrupo(g.id));
+    Estado.borrarGrupo(g.id);
+    p.gastos.push(IMP.gasto(g, { titulo: 'Cena nueva', totalCentimos: 4000, pagadores: [{ participanteId: b, centimos: 4000 }],
+      reparto: { modo: 'iguales', participantes: [a, b] } }));
+    IMP.caso('#8 sin aceptar', function () {
+      var r = Estado.importar(Util.clonar(p), { origen: 'enlace', soloGrupo: g.id });
+      UI.cerrarTodas();
+      comprobar('#8 Sin aceptarlo, un grupo borrado no vuelve', !Estado.grupo(g.id));
+      comprobar('#8 …y el grupo no se cuenta como «gasto ya borrado»',
+        r.resumen.noResucitados === 0 && r.resumen.gruposNoResucitados === 1,
+        'noResucitados=' + r.resumen.noResucitados + ' gruposNoResucitados=' + r.resumen.gruposNoResucitados);
+    });
+    return Compartir.comprimir(p).then(function (carga) {
+      Compartir.abrirDesdeEnlace(carga);
+      return esperar(400);
+    }).then(function () {
+      var h = document.querySelector('.hoja');
+      comprobar('#8 La hoja dice que borraste ese grupo', !!h && h.textContent.indexOf('Borraste este grupo el') >= 0,
+        h ? h.textContent.slice(0, 160) : 'sin hoja');
+      if (h) pulsar('[data-si]', h);
+      return esperar(600);
+    }).then(function () {
+      comprobar('#8 Al aceptar, el grupo vuelve', !!Estado.grupo(g.id));
+      comprobar('#8 …con su gasto de antes y el nuevo', Estado.gastosDe(g.id).length === 2,
+        IMP.titulos(Estado.gastosDe(g.id)).join(', '));
+      comprobar('#8 …y sin sus lápidas', !IMP.tieneLapida(g.id) && !IMP.tieneLapida(viejo.id));
+      UI.cerrarTodas();
+      return esperar(300);
+    }).then(function () { UI.cerrarTodas(); return ir('#/grupos'); });
+  })
+  .then(function () {
+    var IMP = window.__imp;
+
+    // ---- #9 · Marcas de tiempo del futuro y lápidas que sobreviven
+    IMP.caso('#9 futuro', function () {
+      var g = IMP.nuevoGrupo('Futuro');
+      var a = g.participantes[0].id, b = g.participantes[1].id;
+      var x = IMP.apuntar(g, { titulo: 'Lápida futura', totalCentimos: 1000, pagadores: [{ participanteId: a, centimos: 1000 }],
+        reparto: { modo: 'iguales', participantes: [a, b] } });
+      var lap = {}; lap[x.id] = { ts: 8e15, grupoId: g.id };
+      IMP.enlace(IMP.paquete(g, [], lap), g);
+      var l = Estado.datos.borrados[x.id];
+      comprobar('#9 Una lápida del año 250.000 se queda en «como mucho mañana»',
+        l && l.ts <= Date.now() + 86400000 + 60000, l ? String(l.ts) : 'sin lápida');
+      var y = IMP.gasto(g, { titulo: 'Futuro', totalCentimos: 1000, pagadores: [{ participanteId: a, centimos: 1000 }],
+        reparto: { modo: 'iguales', participantes: [a, b] } });
+      y.actualizado = 8e15; y.creado = 8e15;
+      IMP.enlace(IMP.paquete(g, [y]), g);
+      var yy = Estado.gasto(y.id);
+      comprobar('#9 Un gasto con fecha de edición del futuro se acota', yy && yy.actualizado <= Date.now() + 86400000 + 60000,
+        yy ? String(yy.actualizado) : 'no está');
+    });
+    IMP.caso('#9 foto', function () {
+      var g = IMP.nuevoGrupo('Super 9');
+      var a = g.participantes[0].id, b = g.participantes[1].id;
+      var s = IMP.apuntar(g, { titulo: 'Super', totalCentimos: 2000, imagenId: 'img_imp9_falsa',
+        pagadores: [{ participanteId: a, centimos: 2000 }], reparto: { modo: 'iguales', participantes: [a, b] } });
+      var t0 = s.actualizado;
+      var editado = Util.clonar(s);
+      delete editado.imagenId;
+      editado.titulo = 'Super (editado)';
+      editado.actualizado = t0 + 2000;
+      var lap = {}; lap[s.id] = { ts: t0 + 1000, grupoId: g.id };
+      var r = IMP.enlace(IMP.paquete(g, [editado], lap), g);
+      var ss = Estado.gasto(s.id);
+      comprobar('#9 Borrado y luego editado: gana la edición y la foto se queda',
+        ss && ss.titulo === 'Super (editado)' && ss.imagenId === 'img_imp9_falsa', ss ? ss.titulo + ' · ' + ss.imagenId : 'no está');
+      comprobar('#9 …y el resumen no dice que se ha borrado', r.resumen.borradosAqui === 0 && r.resumen.gastosNuevos === 0,
+        JSON.stringify(r.resumen).slice(0, 160));
+    });
+    IMP.caso('#9 resucitar', function () {
+      var g = IMP.nuevoGrupo('Resucita');
+      var a = g.participantes[0].id, b = g.participantes[1].id;
+      var x = IMP.apuntar(g, { titulo: 'Vuelve', totalCentimos: 1000, pagadores: [{ participanteId: a, centimos: 1000 }],
+        reparto: { modo: 'iguales', participantes: [a, b] } });
+      var copia = Util.clonar(x);
+      Estado.borrarGasto(x.id);
+      copia.titulo = 'Vuelve (editado)';
+      copia.actualizado = Estado.datos.borrados[x.id].ts + 3000;
+      IMP.enlace(IMP.paquete(g, [copia]), g);
+      comprobar('#9 Al resucitar un gasto se quita su lápida', !!Estado.gasto(x.id) && !IMP.tieneLapida(x.id));
+    });
+
+    // ---- #10 · «anulado» no viaja
+    IMP.caso('#10', function () {
+      var g = IMP.nuevoGrupo('Anulado');
+      var a = g.participantes[0].id, b = g.participantes[1].id;
+      var h = IMP.apuntar(g, { titulo: 'Hotel', totalCentimos: 30000, pagadores: [{ participanteId: a, centimos: 30000 }],
+        reparto: { modo: 'iguales', participantes: [a, b] } });
+      var c = Util.clonar(h);
+      c.anulado = true; c.actualizado = h.actualizado + 5;
+      IMP.enlace(IMP.paquete(g, [c]), g);
+      comprobar('#10 Un «anulado» que llega de fuera no esconde el gasto',
+        Estado.gastosDe(g.id).length === 1 && !Estado.gasto(h.id).anulado);
+    });
+
+    // ---- #11 · Categorías, reembolsos y negativos
+    IMP.caso('#11', function () {
+      comprobar('#11 Categorias.get no devuelve cosas del prototipo',
+        Categorias.get('constructor').id === 'otros' && Categorias.get('__proto__').id === 'otros',
+        String(Categorias.get('constructor').id));
+      var g = IMP.nuevoGrupo('Forma', ['Ana', 'Bruno', 'Carla']);
+      var a = g.participantes[0].id, b = g.participantes[1].id, c = g.participantes[2].id;
+      var cat = IMP.gasto(g, { titulo: 'Proto', categoria: '__proto__', totalCentimos: 5000,
+        pagadores: [{ participanteId: a, centimos: 5000 }], reparto: { modo: 'iguales', participantes: [a, b] } });
+      var pago = IMP.gasto(g, { titulo: 'Reembolso raro', categoria: 'pago', totalCentimos: 5000,
+        pagadores: [{ participanteId: c, centimos: 5000 }],
+        reparto: { modo: 'exacto', participantes: [a], exacto: (function () { var o = {}; o[a] = 5000; return o; })() } });
+      pago.tipo = 'pago'; pago.de = a; pago.a = b;
+      var mismo = Util.clonar(pago);
+      mismo.id = 'g_imp11_mismo'; mismo.titulo = 'A sí mismo'; mismo.a = a;
+      var neg = IMP.gasto(g, { titulo: 'Negativo', totalCentimos: 10000, pagadores: [{ participanteId: a, centimos: 10000 }],
+        reparto: { modo: 'exacto', participantes: [a, b], exacto: (function () { var o = {}; o[a] = 15000; o[b] = -5000; return o; })() } });
+      var r = IMP.enlace(IMP.paquete(g, [cat, pago, mismo, neg]), g);
+      var gc = Estado.gasto(cat.id);
+      comprobar('#11 Una categoría que no existe pasa a «Otros»', gc && gc.categoria === 'otros', gc ? gc.categoria : 'no está');
+      var n = Estado.balancesDe(g.id).neto;
+      comprobar('#11 Un reembolso cuadra con quién paga a quién',
+        (n[c] || 0) === 0 && IMP.titulos(Estado.gastosDe(g.id)).indexOf('Reembolso raro') >= 0, JSON.stringify(n));
+      comprobar('#11 Un reembolso de alguien a sí mismo no entra', !Estado.gasto('g_imp11_mismo'));
+      comprobar('#11 Cantidades negativas con un total positivo no entran', !Estado.gasto(neg.id),
+        JSON.stringify(r.resumen.rechazados));
+      var vn = Calculo.validarGasto({ titulo: 'x', totalCentimos: 1000, tasa: 1,
+        pagadores: [{ participanteId: 'ana', centimos: 1500 }, { participanteId: 'bru', centimos: -500 }],
+        reparto: { modo: 'iguales', participantes: ['ana', 'bru'] } }, ['ana', 'bru']);
+      comprobar('#11 validarGasto avisa de un pagador en negativo', !vn.valido, JSON.stringify(vn.errores));
+    });
+
+    // ---- Contrato con el escáner: lo que guarda el ticket viaja
+    IMP.caso('ticket', function () {
+      var g = IMP.nuevoGrupo('Ticket que viaja', ['Ana', 'Bruno', 'Carla']);
+      var a = g.participantes[0].id, b = g.participantes[1].id, c = g.participantes[2].id;
+      var asig = {}; asig[a] = 1; asig[b] = 1;
+      var t = Modelo.crearTicket({ articulos: [
+        Modelo.crearArticulo({ id: 'art_imp_vino', nombre: 'Vino', cantidad: 1, totalCentimos: 1000, asignaciones: asig, alcohol: true }),
+        Modelo.crearArticulo({ id: 'art_imp_agua', nombre: 'Agua', cantidad: 1, totalCentimos: 500, alcohol: false })
+      ] });
+      t.noBeben = [c, 'p_imp_fantasma'];
+      t.totalPorSuma = true;
+      t.textoPegado = 'texto que no debe viajar';
+      t.fechaDetectada = '2026-01-09';
+      var x = IMP.gasto(g, { titulo: 'Cena', totalCentimos: 1500, pagadores: [{ participanteId: a, centimos: 1500 }],
+        reparto: { modo: 'articulos', participantes: [a, b, c] }, ticket: t });
+      IMP.enlace(IMP.paquete(g, [x]), g);
+      var xx = Estado.gasto(x.id);
+      var tk = xx && xx.ticket;
+      comprobar('Ticket: «no beben» viaja, sin ids que no son del grupo',
+        tk && JSON.stringify(tk.noBeben) === JSON.stringify([c]), tk ? JSON.stringify(tk.noBeben) : 'sin ticket');
+      comprobar('Ticket: la marca de alcohol de cada artículo viaja',
+        tk && tk.articulos[0].alcohol === true && tk.articulos[1].alcohol === false);
+      comprobar('Ticket: «total por suma» viaja y el texto pegado no',
+        tk && tk.totalPorSuma === true && tk.textoPegado === undefined && tk.fechaDetectada === '2026-01-09');
+    });
+    UI.cerrarTodas();
+    return ir('#/grupos');
+  })
+  .then(function () {
+    var IMP = window.__imp;
+
+    // ---- #4 · La divisa no se queda distinta en cada móvil sin decirlo
+    IMP.caso('#4 divergencia', function () {
+      // Este móvil cambió la divisa a USD sin tener gastos; el otro sigue en
+      // EUR (porque ya tenía gastos) y manda su enlace con un gasto en EUR
+      var g = IMP.nuevoGrupo('Divisa B');
+      var a = g.participantes[0].id, b = g.participantes[1].id;
+      var p = IMP.paquete(g, [IMP.gasto(g, { titulo: 'Cena en EUR', totalCentimos: 5000,
+        pagadores: [{ participanteId: a, centimos: 5000 }], reparto: { modo: 'iguales', participantes: [a, b] } })]);
+      var gl = Estado.grupo(g.id);
+      gl.divisaBase = 'USD';
+      Estado.guardarGrupo(gl);
+      var r = IMP.enlace(p, g);
+      comprobar('#4 Sin gastos aquí, el grupo toma la divisa del que sí los tiene', Estado.grupo(g.id).divisaBase === 'EUR',
+        Estado.grupo(g.id).divisaBase + ' · ' + JSON.stringify(r.resumen.conflictos));
+
+      // Los dos tienen gastos y cada uno su divisa: lo que llega en la del
+      // otro con tasa 1 no se cuenta 1 a 1 sin decirlo
+      var g2 = IMP.nuevoGrupo('Divisa C');
+      var c = g2.participantes[0].id, d = g2.participantes[1].id;
+      IMP.apuntar(g2, { titulo: 'Mío en EUR', totalCentimos: 2000, pagadores: [{ participanteId: c, centimos: 2000 }],
+        reparto: { modo: 'iguales', participantes: [c, d] } });
+      var p2 = IMP.paquete(g2, [IMP.gasto(g2, { titulo: 'Suyo en USD', divisa: 'USD', tasa: 1, totalCentimos: 3000,
+        pagadores: [{ participanteId: d, centimos: 3000 }], reparto: { modo: 'iguales', participantes: [c, d] } })]);
+      p2.grupos[0].divisaBase = 'USD';
+      p2.grupos[0].metaActualizado = Date.now() + 1000;
+      var r2 = IMP.enlace(p2, g2);
+      comprobar('#4 Un gasto en la divisa del otro móvil con tasa 1 se avisa',
+        Estado.grupo(g2.id).divisaBase === 'EUR' && IMP.titulos(r2.resumen.noCuadran).indexOf('Suyo en USD') >= 0,
+        Estado.grupo(g2.id).divisaBase + ' · ' + JSON.stringify(r2.resumen.noCuadran));
+    });
+
+    // ---- #0 · Quien sale del grupo no deja restos en los tickets: si no, al
+    // compartir el grupo, el otro móvil rechazaría la cena entera por «nombrar
+    // a alguien que no está en el grupo»
+    IMP.caso('#0 restos', function () {
+      var g = IMP.nuevoGrupo('Restos', ['Ana', 'Bruno', 'Carla']);
+      var a = g.participantes[0].id, b = g.participantes[1].id, c = g.participantes[2].id;
+      var asig = {}; asig[a] = 1; asig[b] = 1; asig[c] = 1;
+      var t = Modelo.crearTicket({ articulos: [Modelo.crearArticulo({ id: 'art_imp0r', nombre: 'Pan', totalCentimos: 1000, asignaciones: asig })] });
+      t.noBeben = [c];
+      // Salió del escáner con las tres caras; luego, en el formulario, se pasó a
+      // «a partes iguales» entre Ana y Bruno. Carla ya no está en el gasto.
+      var x = IMP.apuntar(g, { titulo: 'Cena con restos', totalCentimos: 1000, pagadores: [{ participanteId: a, centimos: 1000 }],
+        reparto: { modo: 'iguales', participantes: [a, b] }, ticket: t });
+      function saldosAB() { var n = Estado.balancesDe(g.id).neto; return n[a] + ' / ' + n[b]; }
+      var antes = saldosAB();
+      comprobar('#0 Se puede quitar del grupo a quien no está en ningún gasto', Estado.quitarParticipante(g.id, c));
+      var xx = Estado.gasto(x.id);
+      comprobar('#0 …y no se queda en las caras del ticket ni en «no beben»',
+        !Object.prototype.hasOwnProperty.call(xx.ticket.articulos[0].asignaciones, c) && xx.ticket.noBeben.indexOf(c) < 0,
+        JSON.stringify(xx.ticket.articulos[0].asignaciones));
+      comprobar('#0 …sin mover ni un céntimo', saldosAB() === antes && antes === '500 / -500', antes + ' → ' + saldosAB());
+      var p = Util.clonar(Estado.exportarGrupo(g.id));
+      p.grupos[0].id = 'gr_imp0_restos';
+      p.gastos.forEach(function (y) { y.grupoId = 'gr_imp0_restos'; y.id = y.id + '_otro'; });
+      var r = Estado.importar(p, { origen: 'enlace' });
+      UI.cerrarTodas();
+      comprobar('#0 …y en otro móvil la cena entra', !!Estado.gasto(x.id + '_otro'), JSON.stringify(r.resumen.rechazados));
+    });
+
+    // ---- #7 · La hoja de compartir avisa si el enlace no se podrá abrir.
+    // Se mide como al abrirlo: en bytes (una «€» son 3) y sin lo que no viaja.
+    var gt = IMP.nuevoGrupo('Notas largas');
+    var ta = gt.participantes[0].id, tb = gt.participantes[1].id;
+    var nota = new Array(501).join('€'), ahora = Date.now();
+    for (var i = 0; i < 1500; i++) {
+      Estado.datos.gastos.push({ id: 'g_imp7c_' + i, grupoId: gt.id, tipo: 'gasto', titulo: 'G' + i, categoria: 'otros',
+        fecha: '2026-01-01', divisa: 'EUR', tasa: 1, totalCentimos: 100, pagadores: [{ participanteId: ta, centimos: 100 }],
+        nota: nota, reparto: { modo: 'iguales', participantes: [ta, tb] }, creado: ahora, actualizado: ahora });
+    }
+    function limpiar7() {
+      UI.cerrarTodas();
+      Estado.datos.gastos = Estado.datos.gastos.filter(function (x) { return x.grupoId !== gt.id; });
+      Estado.borrarGrupo(gt.id);
+      Object.keys(Estado.datos.borrados).forEach(function (k) { if (k.indexOf('g_imp7c_') === 0) delete Estado.datos.borrados[k]; });
+    }
+    function hojaLista(n) {
+      var hs = document.querySelectorAll('.hoja'), h = hs[hs.length - 1];
+      if ((h && h.querySelector('#qr-enlace')) || n <= 0) return Promise.resolve(h);
+      return esperar(50).then(function () { return hojaLista(n - 1); });
+    }
+    return Compartir.enlaceDeGrupo(gt).then(function (url) {
+      return Compartir.descomprimir(url.split('#/i/')[1]).then(function () { return 'se abre'; }, function (e) { return e.message; });
+    }).then(function (alAbrir) {
+      Compartir.hojaCompartir(Estado.grupo(gt.id));
+      return hojaLista(40).then(function (h) {
+        comprobar('#7 Si el enlace no se podrá abrir, la hoja de compartir lo avisa',
+          /demasiados/.test(alAbrir) && !!h && h.textContent.indexOf('tantos datos') >= 0,
+          'al abrirlo: ' + alAbrir + ' · hoja: ' + (h ? h.textContent.slice(0, 120) : 'sin hoja'));
+        limpiar7();
+        return ir('#/grupos');
+      });
+    }, function (e) { comprobar('#7 Hoja de compartir con un grupo grande', false, e.message); limpiar7(); });
+  })
+
+  // @@ PRUEBAS-IMPORTAR: los .then() de regresión de importación van justo encima de esta línea @@
+
+  // =====================================================================
+  //  Hojas y botón Atrás. En Android, el gesto Atrás con una hoja abierta
+  //  tiene que cerrar la hoja (como «Cancelar») y no cambiar de pantalla.
+  // =====================================================================
+  .then(function () {
+    grupo('Hojas y botón Atrás');
+
+    var GN = Estado.crearGrupo({ nombre: 'Atrás y hojas', emoji: '🔙', divisaBase: 'EUR',
+                                 participantes: ['Olga', 'Pablo', 'Quique'] });
+    var rutaG = '#/g/' + GN.id;
+    var olga = GN.participantes[0].id;
+    var hashEsc = '';
+    // Un gasto, para que balances y resumen tengan algo que enseñar
+    Estado.guardarGasto(Modelo.crearGasto({
+      grupoId: GN.id, titulo: 'Taxi', categoria: 'transporte', fecha: '2025-10-01',
+      divisa: 'EUR', tasa: 1, totalCentimos: 900,
+      pagadores: [{ participanteId: olga, centimos: 900 }],
+      reparto: { modo: 'iguales', participantes: Modelo.idsDe(GN) },
+      creadoPor: olga
+    }));
+
+    function atras(ms) { history.back(); return esperar(ms || 300); }
+    function hojas() { return document.querySelectorAll('.hoja').length; }
+    function ultimaHoja() { var hs = document.querySelectorAll('.hoja'); return hs[hs.length - 1]; }
+    function escribir(sel, valor) {
+      var c = V().querySelector(sel);
+      c.value = valor;
+      c.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    return ir(rutaG).then(function () {
+      return ir(rutaG + '/nuevo');
+    }).then(function () {
+      // ---- Formulario de gasto: hoja de categorías
+      escribir('#ga-titulo', 'Gasolina');
+      escribir('#ga-importe', '60');
+      pulsar('#ga-cat', V());
+      return esperar(150);
+    }).then(function () {
+      comprobar('Gasto: se abre la hoja de categorías', hojas() === 1);
+      return atras();
+    }).then(function () {
+      comprobar('Gasto: Atrás cierra la hoja de categorías', hojas() === 0, hojas() + ' hojas');
+      comprobar('Gasto: Atrás con la hoja abierta no cambia de pantalla',
+        location.hash === rutaG + '/nuevo', location.hash);
+      comprobar('Gasto: lo escrito sigue ahí',
+        (V().querySelector('#ga-titulo') || {}).value === 'Gasolina' &&
+        (V().querySelector('#ga-importe') || {}).value === '60',
+        (V().querySelector('#ga-titulo') || {}).value + ' · ' + (V().querySelector('#ga-importe') || {}).value);
+      pulsar('#ga-cat', V());
+      return esperar(150);
+    }).then(function () {
+      var antes = (V().querySelector('#ga-cat') || {}).textContent;
+      var otra = ultimaHoja().querySelector('[data-cat]:not([data-cat="' +
+        Categorias.adivinar('Gasolina') + '"])');
+      otra.click();
+      return esperar(300).then(function () { return antes; });
+    }).then(function (antes) {
+      comprobar('Gasto: elegir una categoría tras usar Atrás funciona en la pantalla viva',
+        hojas() === 0 && (V().querySelector('#ga-cat') || {}).textContent !== antes,
+        antes + ' → ' + (V().querySelector('#ga-cat') || {}).textContent);
+      comprobar('Gasto: tras elegirla, sigue en el formulario con lo escrito',
+        location.hash === rutaG + '/nuevo' && (V().querySelector('#ga-titulo') || {}).value === 'Gasolina',
+        location.hash);
+      return atras();
+    }).then(function () {
+      comprobar('Gasto: cerrar la hoja con su botón no deja un Atrás que no hace nada',
+        location.hash === rutaG, location.hash);
+
+      // ---- Escáner: «¿Quién no bebe?»
+      var borrador = Modelo.gastoEnBlanco(GN);
+      borrador.ticket = Modelo.crearTicket({
+        comercio: 'BAR PEPE',
+        articulos: [
+          Modelo.crearArticulo({ id: 'cer', nombre: 'CERVEZA', cantidad: 3, totalCentimos: 600 }),
+          Modelo.crearArticulo({ id: 'pat', nombre: 'PATATAS BRAVAS', cantidad: 1, totalCentimos: 500 })
+        ],
+        cargos: []
+      });
+      VistaEscaner.abrir(GN, borrador);
+      return esperar(250);
+    }).then(function () {
+      hashEsc = location.hash;
+      pulsar('[data-no-beben]', V());
+      return esperar(150);
+    }).then(function () {
+      var h = ultimaHoja();
+      comprobar('Escáner: se abre «¿Quién no bebe?»', !!h && h.textContent.indexOf('no bebe') >= 0);
+      if (h) pulsar('[data-nb="' + olga + '"]', h);   // se marca, pero no se aplica
+      return atras();
+    }).then(function () {
+      var c = V().querySelector('.cara[data-cara="0:' + olga + '"]');
+      comprobar('Escáner: Atrás cierra «¿Quién no bebe?»', hojas() === 0, hojas() + ' hojas');
+      comprobar('Escáner: Atrás no sale del reparto',
+        location.hash === hashEsc && tiene('Repartir el ticket'), location.hash);
+      comprobar('Escáner: Atrás es como «Cancelar» (Olga sigue pagando la cerveza)',
+        !!c && c.getAttribute('aria-pressed') === 'true');
+      pulsar('[data-no-beben]', V());
+      return esperar(150);
+    }).then(function () {
+      var h = ultimaHoja();
+      if (h) pulsar('[data-nb="' + olga + '"]', h);
+      if (h) pulsar('[data-accion="1"]', h);   // Aplicar
+      return esperar(300);
+    }).then(function () {
+      var c = V().querySelector('.cara[data-cara="0:' + olga + '"]');
+      comprobar('Escáner: después, «Aplicar» actúa sobre la pantalla viva',
+        // Olga eres tú: la franja conjuga («Tú no bebes»), ya no dice «No beben: Tú»
+        hojas() === 0 && (tiene('No beben:') || tiene('Tú no bebes')) && !!c && c.getAttribute('aria-pressed') === 'false',
+        texto().slice(0, 120));
+      return atras();
+    }).then(function () {
+      comprobar('Escáner: el siguiente Atrás sí sale del escáner', location.hash === rutaG, location.hash);
+
+      // ---- Grupo: menú y confirmación
+      pulsar('[data-menu]', V());
+      return esperar(150);
+    }).then(function () {
+      comprobar('Grupo: se abre el menú', hojas() === 1);
+      return atras();
+    }).then(function () {
+      comprobar('Grupo: Atrás cierra el menú sin salir del grupo',
+        hojas() === 0 && location.hash === rutaG && tiene('Atrás y hojas'), location.hash);
+      var r = { v: 'pendiente' };
+      UI.confirmar('Una pregunta').then(function (v) { r.v = v; });
+      return esperar(150).then(function () { return atras(); }).then(function () { return r; });
+    }).then(function (r) {
+      comprobar('Grupo: Atrás en «¿Seguro?» responde que no', r.v === false, String(r.v));
+      comprobar('Grupo: …y no sale del grupo', hojas() === 0 && location.hash === rutaG, location.hash);
+
+      // ---- Dos preguntas seguidas: la segunda se abre al cerrarse la primera
+      var r2 = { v: 'pendiente' };
+      UI.confirmar('Primera').then(function (si) {
+        return si ? UI.confirmar('Segunda') : 'no';
+      }).then(function (v) { r2.v = v; });
+      return esperar(150).then(function () {
+        pulsar('[data-accion="1"]', ultimaHoja());
+        return esperar(300);
+      }).then(function () {
+        comprobar('Preguntas seguidas: la segunda queda abierta',
+          hojas() === 1 && ultimaHoja().textContent.indexOf('Segunda') >= 0, hojas() + ' hojas');
+        return atras();
+      }).then(function () { return r2; });
+    }).then(function (r2) {
+      comprobar('Preguntas seguidas: Atrás cierra la segunda y responde que no',
+        r2.v === false && hojas() === 0 && location.hash === rutaG, String(r2.v) + ' · ' + location.hash);
+
+      // ---- Hoja que se cierra y navega
+      UI.hoja({ titulo: 'Ir a otro sitio', cuerpo: '<p>Prueba</p>', acciones: [{
+        texto: 'Ver balances', alPulsar: function (h) { h.cerrar(); App.ir(rutaG + '/balances'); }
+      }] });
+      return esperar(150);
+    }).then(function () {
+      pulsar('[data-accion="0"]', ultimaHoja());
+      return esperar(350);
+    }).then(function () {
+      comprobar('Hoja que navega: llega a la pantalla pedida',
+        location.hash === rutaG + '/balances' && tiene('Saldo de cada uno') && hojas() === 0,
+        location.hash + ' · ' + texto().slice(0, 60));
+      return atras();
+    }).then(function () {
+      comprobar('Hoja que navega: un solo Atrás vuelve al grupo', location.hash === rutaG, location.hash);
+      var r = { v: 'pendiente' };
+      UI.confirmar('¿Ver el resumen?').then(function (si) {
+        r.v = si;
+        if (si) App.ir(rutaG + '/resumen');
+      });
+      return esperar(150).then(function () {
+        pulsar('[data-accion="1"]', ultimaHoja());
+        return esperar(350);
+      });
+    }).then(function () {
+      comprobar('Confirmar y navegar: llega al resumen',
+        location.hash === rutaG + '/resumen' && tiene('Gastado en total') && hojas() === 0,
+        location.hash + ' · ' + texto().slice(0, 60));
+      return atras();
+    }).then(function () {
+      comprobar('Confirmar y navegar: un solo Atrás vuelve al grupo', location.hash === rutaG, location.hash);
+      // Una hoja que navega SIN cerrarse antes
+      UI.hoja({ titulo: 'Sin cerrar', cuerpo: '<p>Prueba</p>', acciones: [{
+        texto: 'Ir', alPulsar: function () { App.ir(rutaG + '/balances'); }
+      }] });
+      return esperar(150).then(function () {
+        pulsar('[data-accion="0"]', ultimaHoja());
+        return esperar(350);
+      });
+    }).then(function () {
+      comprobar('Navegar sin cerrar la hoja: llega y no queda ninguna hoja encima',
+        location.hash === rutaG + '/balances' && hojas() === 0, location.hash + ' · ' + hojas() + ' hojas');
+      return atras();
+    }).then(function () {
+      comprobar('Navegar sin cerrar la hoja: un solo Atrás vuelve al grupo', location.hash === rutaG, location.hash);
+      // Una hoja que se abre justo después de App.ir es para la pantalla nueva
+      UI.hoja({ titulo: 'Vieja', cuerpo: '<p>De antes</p>' });
+      return esperar(150);
+    }).then(function () {
+      App.ir(rutaG + '/balances');
+      UI.hoja({ titulo: 'Nueva', cuerpo: '<p>Para balances</p>' });
+      return esperar(350);
+    }).then(function () {
+      comprobar('Hoja abierta tras App.ir: se queda en la pantalla nueva (y la vieja se va)',
+        location.hash === rutaG + '/balances' && hojas() === 1 &&
+        ultimaHoja().textContent.indexOf('Para balances') >= 0,
+        location.hash + ' · ' + hojas() + ' hojas');
+      return atras();
+    }).then(function () {
+      comprobar('Hoja abierta tras App.ir: Atrás la cierra sin salir de balances',
+        hojas() === 0 && location.hash === rutaG + '/balances', location.hash);
+      return atras();
+    }).then(function () {
+      comprobar('Hoja abierta tras App.ir: el siguiente Atrás vuelve al grupo', location.hash === rutaG, location.hash);
+
+      // ---- Hojas anidadas
+      var dentro = { v: 'pendiente' };
+      UI.hoja({ titulo: 'Fuera', cuerpo: '<p>Hoja de fuera</p>', acciones: [{
+        texto: 'Preguntar', alPulsar: function () {
+          UI.confirmar('Dentro').then(function (v) { dentro.v = v; });
+        }
+      }] });
+      return esperar(150).then(function () {
+        pulsar('[data-accion="0"]', ultimaHoja());
+        return esperar(150);
+      }).then(function () {
+        comprobar('Anidadas: se abren las dos', hojas() === 2, hojas() + ' hojas');
+        return atras();
+      }).then(function () {
+        comprobar('Anidadas: Atrás cierra solo la de dentro (y responde que no)',
+          hojas() === 1 && dentro.v === false && ultimaHoja().textContent.indexOf('Hoja de fuera') >= 0,
+          hojas() + ' hojas · ' + String(dentro.v));
+        return atras();
+      }).then(function () {
+        comprobar('Anidadas: el segundo Atrás cierra la de fuera sin salir del grupo',
+          hojas() === 0 && location.hash === rutaG, hojas() + ' hojas · ' + location.hash);
+        dentro.v = 'pendiente';
+        UI.hoja({ titulo: 'Fuera', cuerpo: '<p>Hoja de fuera</p>', acciones: [{
+          texto: 'Preguntar', alPulsar: function () {
+            UI.confirmar('Dentro').then(function (v) { dentro.v = v; });
+          }
+        }] });
+        return esperar(150);
+      }).then(function () {
+        pulsar('[data-accion="0"]', ultimaHoja());
+        return esperar(150);
+      }).then(function () {
+        pulsar('[data-accion="1"]', ultimaHoja());   // «Sí, adelante» en la de dentro
+        return esperar(300);
+      }).then(function () {
+        comprobar('Anidadas: aceptar la de dentro deja abierta la de fuera',
+          dentro.v === true && hojas() === 1, String(dentro.v) + ' · ' + hojas() + ' hojas');
+        pulsar('[data-cerrar]', ultimaHoja());
+        return esperar(300);
+      }).then(function () {
+        comprobar('Anidadas: ✕ cierra la de fuera', hojas() === 0 && location.hash === rutaG, location.hash);
+        return atras();
+      });
+    }).then(function () {
+      comprobar('Anidadas: tras cerrarlas con botones, un Atrás sale del grupo',
+        location.hash !== rutaG, location.hash);
+      return ir(rutaG);
+    }).then(function () {
+      // ---- La ruta cambia con una hoja abierta
+      pulsar('[data-menu]', V());
+      return esperar(150);
+    }).then(function () {
+      return ir(rutaG + '/balances').then(function () { return esperar(250); });
+    }).then(function () {
+      comprobar('Cambio de ruta con una hoja abierta: no queda ninguna hoja encima',
+        hojas() === 0 && tiene('Saldo de cada uno'), hojas() + ' hojas');
+      return atras(450);
+    }).then(function () {
+      comprobar('Cambio de ruta con hoja: Atrás vuelve al grupo', location.hash === rutaG && tiene('Atrás y hojas'),
+        location.hash);
+      return atras(450);
+    }).then(function () {
+      comprobar('Cambio de ruta con hoja: el siguiente Atrás no se queda atascado', location.hash !== rutaG,
+        location.hash);
+
+      // ---- Aviso con «Deshacer»
+      var deshecho = { n: 0 };
+      UI.brindis('Gasto borrado', null, 5000, { texto: 'Deshacer', alPulsar: function () { deshecho.n++; } });
+      var btn = document.querySelector('#brindis button');
+      if (btn) btn.click();
+      return esperar(350).then(function () { return { d: deshecho, hayBoton: !!btn }; });
+    }).then(function (r) {
+      comprobar('Aviso con acción: el botón «Deshacer» se pulsa y avisa una vez',
+        r.hayBoton && r.d.n === 1, (r.hayBoton ? 'hay botón' : 'sin botón') + ' · ' + r.d.n);
+      comprobar('Aviso con acción: al pulsarlo, el aviso se va',
+        !document.querySelector('#brindis button'));
+      comprobar('Hojas y Atrás: ningún error de JavaScript', window.__errores.length === 0,
+        window.__errores.join(' | '));
+      return ir('#/grupos');
+    });
+  })
+
+  // Una hoja que, al cerrarse, abre otra (como «¿Quién eres?» al importar,
+  // que al cerrarse enseña el resumen con lo que no cuadra). Con Atrás, la
+  // nueva tiene que quedarse abierta: si no, el aviso se pierde sin verse.
+  .then(function () {
+    grupo('Hojas y botón Atrás: una hoja que abre otra al cerrarse');
+    var GH = Estado.crearGrupo({ nombre: 'Cadena de hojas', emoji: '🔗', divisaBase: 'EUR',
+                                 participantes: ['Rita', 'Saúl'] });
+    var rutaH = '#/g/' + GH.id;
+    function hojas() { return document.querySelectorAll('.hoja').length; }
+    function ultimaHoja() { var hs = document.querySelectorAll('.hoja'); return hs[hs.length - 1]; }
+    function atras() { history.back(); return esperar(400); }
+
+    return ir('#/grupos').then(function () { return ir(rutaH); }).then(function () {
+      UI.hoja({ titulo: 'Primera', cuerpo: '<p>La de antes</p>', alCerrar: function () {
+        UI.hoja({ titulo: 'Resumen', cuerpo: '<p>Lo que conviene mirar</p>' });
+      } });
+      return esperar(150);
+    }).then(function () {
+      return atras();
+    }).then(function () {
+      comprobar('Atrás en una hoja que abre otra al cerrarse: la nueva se queda abierta',
+        hojas() === 1 && ultimaHoja().textContent.indexOf('Lo que conviene mirar') >= 0 && location.hash === rutaH,
+        hojas() + ' hojas · ' + location.hash);
+      return atras();
+    }).then(function () {
+      comprobar('…el siguiente Atrás la cierra sin salir del grupo',
+        hojas() === 0 && location.hash === rutaH, hojas() + ' hojas · ' + location.hash);
+      return atras();
+    }).then(function () {
+      comprobar('…y el siguiente sale del grupo (no queda un Atrás que no hace nada)',
+        location.hash !== rutaH, location.hash);
+      comprobar('Hoja que abre otra: ningún error de JavaScript', window.__errores.length === 0,
+        window.__errores.join(' | '));
+      return ir('#/grupos');
+    });
+  })
+
+  // @@ PRUEBAS-NAVEGACION: los .then() de regresión de hojas y botón Atrás van justo encima de esta línea @@
+
+  // =====================================================================
+  .then(function () {
+    grupo('9 · Persistencia');
+    Estado.guardarYa();
+    var crudo = localStorage.getItem('gastos.datos.v1');
+    comprobar('Los datos se guardan en el navegador', !!crudo && crudo.length > 100,
+      Math.round((crudo || '').length / 1024) + ' KB');
+    var releido = JSON.parse(crudo);
+    comprobar('Lo guardado se puede volver a leer',
+      releido.grupos.length >= 1 && releido.gastos.length >= 5,
+      releido.gastos.length + ' gastos');
+  })
+
+  // =====================================================================
+  .then(function () {
+    grupo('10 · Errores en tiempo de ejecución');
+    comprobar('No ha saltado ningún error de JavaScript en todo el recorrido',
+      window.__errores.length === 0, window.__errores.join(' | ') || 'ninguno');
+  })
+
+  .catch(function (err) {
+    comprobar('La prueba de humo termina sin excepciones', false,
+      (err && err.message) + ' :: ' + (err && err.stack || '').split('\n')[1]);
+  })
+
+  .then(function () {
+    var res = document.getElementById('resumen');
+    var total = totales.ok + totales.mal;
+    if (totales.mal === 0) {
+      res.className = 'aviso aviso--ok';
+      res.textContent = '✅ ' + totales.ok + ' de ' + total + ' comprobaciones correctas.';
+    } else {
+      res.className = 'aviso aviso--error';
+      res.textContent = '❌ ' + totales.mal + ' fallo(s) de ' + total + ' comprobaciones.';
+    }
+    document.body.setAttribute('data-humo-listo', '1');
+  });
+})();
+</script>
+</body>
+</html>

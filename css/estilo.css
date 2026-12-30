@@ -1,0 +1,899 @@
+/* =========================================================================
+   Sistema de diseño
+   -------------------------------------------------------------------------
+   Índigo eléctrico como color primario (a propósito distinto del azul de
+   Tricount y del turquesa de Splitwise) y un ámbar reservado en exclusiva
+   al escáner de tickets, que es la función estrella de la app.
+   Tipografía del sistema para que todo funcione sin conexión.
+   ========================================================================= */
+
+:root {
+  /* Marca */
+  --primario:        #5B4DF5;
+  --primario-oscuro: #4436D6;
+  --primario-suave:  #EEECFE;
+  --ticket:          #FFB020;
+  --ticket-oscuro:   #C97F00;
+  --ticket-suave:    #FFF5E0;
+
+  /* Semántica del dinero */
+  --positivo:        #0FA47F;
+  --positivo-suave:  #E3F7F1;
+  --negativo:        #F0455B;
+  --negativo-suave:  #FEEAED;
+
+  /* Neutros */
+  --tinta:       #101418;
+  --tinta-media: #5A6472;
+  --tinta-suave: #8E98A6;
+  --linea:       #E4E8EE;
+  --lienzo:      #F7F8FA;
+  --superficie:  #FFFFFF;
+  --superficie-2:#F1F3F7;
+
+  /* Formas */
+  --r-s:  8px;
+  --r-m:  14px;
+  --r-l:  22px;
+  --r-full: 999px;
+
+  --sombra-1: 0 1px 2px rgba(16, 20, 24, .06), 0 1px 3px rgba(16, 20, 24, .04);
+  --sombra-2: 0 4px 16px rgba(16, 20, 24, .09);
+  --sombra-3: 0 -6px 28px rgba(16, 20, 24, .14);
+
+  --ancho: 560px;
+  --alto-pestanas: 62px;
+
+  --fuente: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text",
+            "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tinta:       #ECEFF3;
+    --tinta-media: #A3ADBB;
+    --tinta-suave: #6F7A88;
+    --linea:       #262C35;
+    --lienzo:      #0D1014;
+    --superficie:  #161B21;
+    --superficie-2:#1E242C;
+    --primario-suave: #221E4A;
+    --ticket-suave:   #3A2B08;
+    --positivo-suave: #0B2C25;
+    --negativo-suave: #351218;
+    --sombra-1: 0 1px 2px rgba(0,0,0,.4);
+    --sombra-2: 0 4px 16px rgba(0,0,0,.5);
+    --sombra-3: 0 -6px 28px rgba(0,0,0,.6);
+  }
+}
+
+/* ---------- Base ---------- */
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  font-family: var(--fuente);
+  background: var(--lienzo);
+  color: var(--tinta);
+  font-size: 16px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
+button { cursor: pointer; }
+
+h1, h2, h3 { margin: 0; font-weight: 700; letter-spacing: -0.02em; }
+h1 { font-size: 26px; }
+h2 { font-size: 19px; }
+h3 { font-size: 16px; }
+p  { margin: 0 0 10px; }
+
+/* Todas las cifras de dinero alineadas en columna */
+.importe, .num, input[inputmode="decimal"], .tabular { font-variant-numeric: tabular-nums; }
+
+/* ---------- Estructura ---------- */
+
+#app {
+  max-width: var(--ancho);
+  margin: 0 auto;
+  min-height: 100%;
+  background: var(--lienzo);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+@media (min-width: 600px) {
+  body { background: var(--superficie-2); }
+  #app {
+    box-shadow: 0 0 0 1px var(--linea);
+    min-height: 100vh;
+  }
+}
+
+.cabecera {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--superficie);
+  border-bottom: 1px solid var(--linea);
+  padding: 14px 16px;
+  padding-top: calc(14px + env(safe-area-inset-top));
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 58px;
+}
+
+.cabecera__titulo { flex: 1; min-width: 0; }
+.cabecera__titulo h1 { font-size: 20px; }
+.cabecera__titulo .sub { font-size: 13px; color: var(--tinta-media); }
+
+.contenido {
+  flex: 1;
+  padding: 16px;
+  padding-bottom: calc(var(--alto-pestanas) + 28px + env(safe-area-inset-bottom));
+}
+.contenido--sin-pestanas { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
+.contenido--con-barra    { padding-bottom: calc(112px + env(safe-area-inset-bottom)); }
+
+/* ---------- Barra de pestañas (patrón Tricount) ---------- */
+
+.pestanas {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: var(--ancho);
+  height: calc(var(--alto-pestanas) + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
+  background: var(--superficie);
+  border-top: 1px solid var(--linea);
+  display: flex;
+  z-index: 40;
+}
+
+/* Sin esto, el display:flex de arriba gana al atributo hidden y la barra
+   se queda visible dentro de un grupo, tapando la barra de acciones. */
+.pestanas[hidden] { display: none; }
+
+.pestana {
+  flex: 1;
+  border: 0;
+  background: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: var(--tinta-suave);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0;
+  transition: color .15s;
+}
+.pestana .ico { font-size: 21px; line-height: 1; }
+.pestana[aria-current="page"] { color: var(--primario); }
+
+/* ---------- Botones ---------- */
+
+.btn {
+  border: 1px solid var(--linea);
+  background: var(--superficie);
+  color: var(--tinta);
+  border-radius: var(--r-m);
+  padding: 11px 16px;
+  font-weight: 600;
+  font-size: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: transform .08s, filter .15s, background .15s;
+  text-decoration: none;
+}
+.btn:active { transform: scale(.975); }
+.btn:disabled { opacity: .45; pointer-events: none; }
+
+.btn--primario { background: var(--primario); border-color: var(--primario); color: #fff; }
+.btn--primario:hover { background: var(--primario-oscuro); }
+
+.btn--ticket { background: var(--ticket); border-color: var(--ticket); color: #2B1F00; }
+.btn--ticket:hover { filter: brightness(.95); }
+
+.btn--fantasma { background: transparent; border-color: transparent; color: var(--primario); }
+.btn--peligro  { color: var(--negativo); border-color: var(--linea); }
+.btn--bloque   { width: 100%; }
+.btn--grande   { padding: 15px 20px; font-size: 16px; border-radius: var(--r-l); }
+.btn--pequeno  { padding: 7px 11px; font-size: 13px; border-radius: var(--r-s); }
+.btn--icono    { padding: 9px; border-radius: var(--r-full); border-color: transparent; background: transparent; font-size: 19px; line-height: 1; }
+
+/* ---------- Tarjetas y listas ---------- */
+
+.tarjeta {
+  background: var(--superficie);
+  border: 1px solid var(--linea);
+  border-radius: var(--r-l);
+  overflow: hidden;
+}
+.tarjeta + .tarjeta { margin-top: 12px; }
+.tarjeta__cuerpo { padding: 16px; }
+
+.lista { display: flex; flex-direction: column; }
+.lista > * + * { border-top: 1px solid var(--linea); }
+
+.fila {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 16px;
+  background: none;
+  border: 0;
+  width: 100%;
+  text-align: left;
+  color: inherit;
+}
+button.fila { transition: background .12s; }
+button.fila:active { background: var(--superficie-2); }
+.fila__medio { flex: 1; min-width: 0; }
+.fila__titulo { font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fila__sub { font-size: 13px; color: var(--tinta-media); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fila__fin { text-align: right; flex-shrink: 0; }
+
+.seccion-titulo {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--tinta-suave);
+  margin: 22px 4px 9px;
+}
+.seccion-titulo:first-child { margin-top: 4px; }
+
+/* ---------- Dinero ---------- */
+
+.importe { font-weight: 700; }
+.importe--pos { color: var(--positivo); }
+.importe--neg { color: var(--negativo); }
+.importe--nulo { color: var(--tinta-suave); }
+.importe--xl { font-size: 32px; letter-spacing: -.03em; }
+.importe--l  { font-size: 22px; letter-spacing: -.02em; }
+
+/* Resumen de saldo global, lo primero que se ve (patrón Splitwise) */
+.saldo-global {
+  background: var(--superficie);
+  border: 1px solid var(--linea);
+  border-radius: var(--r-l);
+  padding: 18px;
+  margin-bottom: 16px;
+}
+.saldo-global__etiqueta { font-size: 13px; color: var(--tinta-media); font-weight: 600; }
+.saldo-global__detalle {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--linea);
+}
+.saldo-global__detalle > div { flex: 1; }
+.saldo-global__detalle .k { font-size: 12px; color: var(--tinta-media); }
+
+.en-paz {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--positivo);
+  font-weight: 700;
+}
+.en-paz .ico {
+  width: 26px; height: 26px;
+  border-radius: 50%;
+  background: var(--positivo);
+  color: #fff;
+  display: grid; place-items: center;
+  font-size: 15px;
+  flex-shrink: 0;
+}
+
+/* ---------- Avatares y grupos ---------- */
+
+.avatar {
+  width: 38px; height: 38px;
+  border-radius: 50%;
+  display: grid; place-items: center;
+  font-weight: 700;
+  font-size: 14px;
+  color: #fff;
+  flex-shrink: 0;
+  user-select: none;
+}
+.avatar--s  { width: 28px; height: 28px; font-size: 11px; }
+.avatar--xs { width: 22px; height: 22px; font-size: 9px; }
+.avatar--l  { width: 52px; height: 52px; font-size: 19px; }
+
+.avatar-grupo {
+  width: 48px; height: 48px;
+  border-radius: var(--r-m);
+  background: var(--superficie-2);
+  display: grid; place-items: center;
+  font-size: 26px;
+  flex-shrink: 0;
+}
+
+.pila-avatares { display: flex; }
+.pila-avatares .avatar { margin-left: -7px; box-shadow: 0 0 0 2px var(--superficie); }
+.pila-avatares .avatar:first-child { margin-left: 0; }
+
+/* ---------- Chips ---------- */
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: var(--r-full);
+  background: var(--superficie-2);
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tinta-media);
+  white-space: nowrap;
+}
+.chip[aria-pressed="true"] {
+  background: var(--primario-suave);
+  border-color: var(--primario);
+  color: var(--primario);
+}
+.chip--ticket[aria-pressed="true"] {
+  background: var(--ticket-suave);
+  border-color: var(--ticket-oscuro);
+  color: var(--ticket-oscuro);
+}
+.chips { display: flex; flex-wrap: wrap; gap: 7px; }
+
+/* ---------- Formularios ---------- */
+
+.campo { margin-bottom: 15px; }
+.campo > label {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tinta-media);
+  margin-bottom: 6px;
+}
+.campo .pista { font-size: 12px; color: var(--tinta-suave); margin-top: 5px; }
+
+input[type="text"], input[type="number"], input[type="date"],
+input[type="search"], select, textarea {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--linea);
+  border-radius: var(--r-m);
+  background: var(--superficie);
+  outline: none;
+  transition: border-color .15s, box-shadow .15s;
+}
+input:focus, select:focus, textarea:focus {
+  border-color: var(--primario);
+  box-shadow: 0 0 0 3px var(--primario-suave);
+}
+textarea { resize: vertical; min-height: 70px; }
+
+.campo-importe { display: flex; align-items: stretch; gap: 8px; }
+.campo-importe input { font-size: 26px; font-weight: 700; letter-spacing: -.02em; padding: 14px; }
+.campo-importe select { width: auto; min-width: 92px; font-weight: 600; }
+
+.fila-campos { display: flex; gap: 10px; }
+.fila-campos > * { flex: 1; min-width: 0; }
+
+/* Control segmentado */
+.segmentado {
+  display: flex;
+  background: var(--superficie-2);
+  border-radius: var(--r-m);
+  padding: 3px;
+  gap: 3px;
+}
+.segmentado button {
+  flex: 1;
+  border: 0;
+  background: none;
+  padding: 9px 6px;
+  border-radius: calc(var(--r-m) - 3px);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tinta-media);
+  white-space: nowrap;
+  transition: background .15s, color .15s;
+}
+.segmentado button[aria-pressed="true"] {
+  background: var(--superficie);
+  color: var(--tinta);
+  box-shadow: var(--sombra-1);
+}
+
+.interruptor { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; }
+.interruptor__texto { flex: 1; }
+.interruptor__texto .t { font-weight: 600; font-size: 15px; }
+.interruptor__texto .d { font-size: 13px; color: var(--tinta-media); }
+.palanca {
+  width: 48px; height: 28px;
+  border-radius: var(--r-full);
+  background: var(--linea);
+  border: 0;
+  position: relative;
+  flex-shrink: 0;
+  transition: background .18s;
+}
+.palanca::after {
+  content: '';
+  position: absolute;
+  top: 3px; left: 3px;
+  width: 22px; height: 22px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: var(--sombra-1);
+  transition: transform .18s;
+}
+.palanca[aria-pressed="true"] { background: var(--primario); }
+.palanca[aria-pressed="true"]::after { transform: translateX(20px); }
+
+/* ---------- Avisos ---------- */
+
+.aviso {
+  display: flex;
+  gap: 11px;
+  padding: 13px 15px;
+  border-radius: var(--r-m);
+  font-size: 14px;
+  line-height: 1.4;
+  margin-bottom: 14px;
+}
+.aviso .ico { font-size: 17px; flex-shrink: 0; line-height: 1.3; }
+.aviso--info    { background: var(--primario-suave); color: var(--primario-oscuro); }
+.aviso--atencion{ background: var(--ticket-suave);  color: var(--ticket-oscuro); }
+.aviso--error   { background: var(--negativo-suave); color: var(--negativo); }
+.aviso--ok      { background: var(--positivo-suave); color: var(--positivo); }
+
+@media (prefers-color-scheme: dark) {
+  .aviso--info { color: #B9B2FF; }
+  .aviso--atencion { color: var(--ticket); }
+}
+
+/* ---------- Estados vacíos ---------- */
+
+.vacio {
+  text-align: center;
+  padding: 44px 24px;
+  color: var(--tinta-media);
+}
+.vacio .emoji { font-size: 46px; display: block; margin-bottom: 14px; }
+.vacio h3 { margin-bottom: 6px; color: var(--tinta); }
+.vacio p { font-size: 14px; }
+
+/* ---------- Hoja modal ---------- */
+
+.velo {
+  position: fixed;
+  inset: 0;
+  background: rgba(16, 20, 24, .45);
+  z-index: 50;
+  opacity: 0;
+  animation: aparecer .18s forwards;
+}
+@keyframes aparecer { to { opacity: 1; } }
+
+.hoja {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: var(--ancho);
+  background: var(--superficie);
+  border-radius: var(--r-l) var(--r-l) 0 0;
+  z-index: 51;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--sombra-3);
+  animation: subir .22s cubic-bezier(.2, .9, .3, 1);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+@keyframes subir { from { transform: translate(-50%, 100%); } }
+
+.hoja__asa {
+  width: 38px; height: 4px;
+  border-radius: 2px;
+  background: var(--linea);
+  margin: 9px auto 3px;
+  flex-shrink: 0;
+}
+.hoja__cabecera {
+  padding: 10px 18px 12px;
+  border-bottom: 1px solid var(--linea);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.hoja__cabecera h2 { flex: 1; }
+.hoja__cuerpo { padding: 18px; overflow-y: auto; flex: 1; }
+.hoja__pie {
+  padding: 13px 18px;
+  border-top: 1px solid var(--linea);
+  display: flex;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.hoja__pie > * { flex: 1; }
+
+/* ---------- Barra inferior fija de acción ---------- */
+
+.barra-accion {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: var(--ancho);
+  background: var(--superficie);
+  border-top: 1px solid var(--linea);
+  padding: 12px 16px;
+  padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  z-index: 35;
+  box-shadow: var(--sombra-3);
+}
+
+/* ---------- Avisos flotantes ---------- */
+
+#brindis {
+  position: fixed;
+  bottom: calc(var(--alto-pestanas) + 18px + env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  pointer-events: none;
+  width: max-content;
+  max-width: 92vw;
+}
+.brindis {
+  background: var(--tinta);
+  color: var(--lienzo);
+  padding: 11px 18px;
+  border-radius: var(--r-full);
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: var(--sombra-2);
+  animation: brindis-entra .22s cubic-bezier(.2,.9,.3,1);
+}
+@keyframes brindis-entra { from { opacity: 0; transform: translateY(10px); } }
+
+/* ---------- Escáner de tickets ---------- */
+
+.zona-escaner {
+  background: linear-gradient(150deg, var(--ticket-suave), var(--superficie) 78%);
+  border: 1px dashed var(--ticket-oscuro);
+  border-radius: var(--r-l);
+  padding: 22px;
+  text-align: center;
+}
+.zona-escaner .emoji { font-size: 42px; display: block; margin-bottom: 10px; }
+.zona-escaner h3 { margin-bottom: 5px; }
+.zona-escaner p { font-size: 14px; color: var(--tinta-media); margin-bottom: 16px; }
+
+.progreso {
+  height: 7px;
+  background: var(--superficie-2);
+  border-radius: var(--r-full);
+  overflow: hidden;
+}
+.progreso__barra {
+  height: 100%;
+  background: var(--ticket);
+  border-radius: var(--r-full);
+  transition: width .25s;
+  width: 0;
+}
+
+.lienzo-recorte {
+  position: relative;
+  background: #000;
+  border-radius: var(--r-m);
+  overflow: hidden;
+  touch-action: none;
+  display: block;
+  width: 100%;
+}
+.lienzo-recorte canvas { display: block; width: 100%; height: auto; }
+
+.vista-ticket {
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--linea);
+  border-radius: var(--r-m);
+  background: var(--superficie-2);
+}
+.vista-ticket img { width: 100%; display: block; }
+
+/* Línea de artículo del ticket */
+.articulo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  background: var(--superficie);
+  border: 0;
+  width: 100%;
+  text-align: left;
+  color: inherit;
+  transition: background .12s;
+}
+.articulo:active { background: var(--superficie-2); }
+.articulo--dudoso { background: var(--ticket-suave); }
+.articulo--sin-asignar { box-shadow: inset 3px 0 0 var(--ticket); }
+.articulo--asignado    { box-shadow: inset 3px 0 0 var(--positivo); }
+.articulo__medio { flex: 1; min-width: 0; }
+.articulo__nombre { font-weight: 600; font-size: 15px; }
+.articulo__meta { font-size: 12px; color: var(--tinta-media); margin-top: 2px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.articulo__precio { font-weight: 700; flex-shrink: 0; }
+.articulo__cant {
+  background: var(--superficie-2);
+  border-radius: var(--r-s);
+  padding: 1px 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tinta-media);
+}
+
+/* Selector de persona activa en el reparto por artículos */
+.selector-persona {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  /* Se queda pegada bajo la cabecera al bajar: así se sabe quién es cada cara
+     aunque estés en el producto 20 de 30. El escáner mide la cabecera. */
+  position: sticky;
+  top: var(--alto-cabecera, 58px);
+  z-index: 20;
+  background: var(--lienzo);
+  margin: 0 -16px 6px;
+  padding: 6px 16px 8px;
+  box-shadow: 0 7px 8px -9px rgba(0, 0, 0, .35);
+}
+.selector-persona::-webkit-scrollbar { display: none; }
+.persona-ficha {
+  border: 2px solid transparent;
+  background: var(--superficie);
+  border-radius: var(--r-m);
+  padding: 6px 9px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 70px;
+  flex-shrink: 0;
+  box-shadow: var(--sombra-1);
+  transition: border-color .15s, transform .08s;
+}
+.persona-ficha:active { transform: scale(.97); }
+.persona-ficha[aria-pressed="true"] { border-color: var(--primario); background: var(--primario-suave); }
+.persona-ficha .n { font-size: 12px; font-weight: 700; max-width: 68px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.persona-ficha .t { font-size: 12px; color: var(--tinta-media); font-variant-numeric: tabular-nums; }
+
+/* ---------- Gráficos ---------- */
+
+.barra-dato { margin-bottom: 13px; }
+.barra-dato__fila { display: flex; align-items: center; gap: 9px; font-size: 14px; margin-bottom: 5px; }
+.barra-dato__fila .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.barra-dato__fila .v { font-weight: 700; font-variant-numeric: tabular-nums; }
+.barra-dato__pista { height: 9px; background: var(--superficie-2); border-radius: var(--r-full); overflow: hidden; }
+.barra-dato__valor { height: 100%; border-radius: var(--r-full); background: var(--primario); transition: width .3s; }
+
+/* ---------- Utilidades ---------- */
+
+.fila-flex { display: flex; align-items: center; gap: 10px; }
+.entre { justify-content: space-between; }
+.crecer { flex: 1; min-width: 0; }
+.centro { text-align: center; }
+.mini { font-size: 13px; color: var(--tinta-media); }
+.mt-0 { margin-top: 0; }  .mt-1 { margin-top: 8px; }  .mt-2 { margin-top: 16px; } .mt-3 { margin-top: 24px; }
+.mb-0 { margin-bottom: 0; } .mb-1 { margin-bottom: 8px; } .mb-2 { margin-bottom: 16px; }
+.oculto { display: none !important; }
+.truncar { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rompe { word-break: break-all; }
+
+.cargando {
+  display: inline-block;
+  width: 17px; height: 17px;
+  border: 2px solid var(--linea);
+  border-top-color: var(--primario);
+  border-radius: 50%;
+  animation: girar .7s linear infinite;
+}
+@keyframes girar { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+
+/* ---------- Reparto por caras ----------
+   Cada producto lleva debajo las caras de la gente del ticket. Cara llena =
+   lo paga; cara vacía y tachada = no lo paga. Un toque cambia una cosa por
+   la otra. */
+
+.franja {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  padding: 12px 14px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  margin-bottom: 10px;
+}
+.franja:active { background: var(--superficie-2); }
+/* Lo importante de la franja (quién no bebe, quién paga) no se corta */
+.franja .fila__titulo,
+.franja .fila__sub { white-space: normal; overflow: visible; text-overflow: clip; }
+/* Pagador sin decidir: se nota que falta algo */
+.franja--pendiente { border-color: var(--negativo); }
+.franja--pendiente .fila__sub { color: var(--negativo); font-weight: 700; }
+
+/* El recuadro «Total del ticket» se puede tocar para corregirlo */
+.saldo-global--boton {
+  display: block;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.saldo-global--boton:active { background: var(--superficie-2); }
+.franja--alcohol {
+  background: var(--ticket-suave);
+  border-color: var(--ticket);
+}
+
+.producto {
+  background: var(--superficie);
+  border: 1px solid var(--linea);
+  border-radius: var(--r-l);
+  padding: 12px 12px 12px 14px;
+  margin-bottom: 9px;
+}
+.producto__cab {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.producto__cab .articulo__precio { padding-top: 2px; }
+/* El ⋯: 44 px para el dedo, sin agrandar la fila */
+.producto__cab .btn--icono {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  margin: -10px -10px -10px -2px;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+/* El 🍷 de cada producto: encendido si cuenta como alcohol. El botón mide
+   44 px (para no tocar sin querer la cara o el nombre de al lado) y lo que
+   se ve es el recuadro de dentro. */
+.producto__alc {
+  position: relative;
+  z-index: 0;
+  border: 0;
+  background: transparent;
+  width: 44px;
+  height: 44px;
+  margin: -8px 4px -8px -10px;
+  flex-shrink: 0;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0;
+  filter: grayscale(1);
+  opacity: .4;
+  transition: opacity .15s, filter .15s;
+}
+.producto__alc::before {
+  content: '';
+  position: absolute;
+  inset: 7px;
+  z-index: -1;
+  border: 1px dashed var(--linea);
+  border-radius: var(--r-s);
+}
+.producto__alc[aria-pressed="true"] {
+  filter: none;
+  opacity: 1;
+}
+.producto__alc[aria-pressed="true"]::before {
+  border: 1px solid var(--ticket-oscuro);
+  background: var(--ticket-suave);
+}
+
+/* Caras de 44 px (el mínimo para el dedo) con 6 px entre ellas: a 360 px
+   de ancho caben 6 por fila, así que 12 personas siguen siendo dos filas. */
+.caras {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 11px;
+}
+
+.cara {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 2px solid var(--c, var(--primario));
+  background: var(--c, var(--primario));
+  color: #fff;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: -.02em;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  position: relative;
+  flex-shrink: 0;
+  overflow: visible;
+  white-space: nowrap;
+  transition: background .12s, color .12s, transform .08s, opacity .12s;
+  user-select: none;
+}
+/* MARIA, ALEJ, JUANM: más letras, letra más pequeña para que quepan */
+.cara--larga { font-size: 10px; letter-spacing: -.04em; }
+.cara:active { transform: scale(.92); }
+.cara[aria-pressed="false"] {
+  background: transparent;
+  color: var(--tinta-suave);
+  border-style: dashed;
+  border-color: var(--linea);
+  text-decoration: line-through;
+  opacity: .8;
+}
+.cara sup {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  background: var(--tinta);
+  color: var(--lienzo);
+  border-radius: var(--r-full);
+  font-size: 10px;
+  min-width: 16px;
+  height: 16px;
+  line-height: 16px;
+  padding: 0 3px;
+  text-decoration: none;
+}
+.cara--fija {
+  width: 34px;
+  height: 34px;
+  cursor: default;
+}
+.cara--fija.cara--larga { font-size: 9px; }
+.persona-ficha .cara--fija { width: 32px; height: 32px; font-size: 11px; }
+.persona-ficha .cara--fija.cara--larga { font-size: 8.5px; }
+
+/* Una hoja con interruptores necesita que el span palanca se vea igual */
+span.palanca { display: inline-block; }

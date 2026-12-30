@@ -1,0 +1,35 @@
+{
+  "name": "Gastos compartidos",
+  "short_name": "Gastos",
+  "description": "Reparte gastos de grupo y divide los tickets artículo por artículo.",
+  "lang": "es",
+  "dir": "ltr",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F7F8FA",
+  "theme_color": "#5B4DF5",
+  "categories": ["finance", "productivity", "utilities"],
+  "icons": [
+    {
+      "src": "icono.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "icono-maskable.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Escanear un ticket",
+      "short_name": "Escanear",
+      "url": "./index.html#/escanear"
+    }
+  ]
+}

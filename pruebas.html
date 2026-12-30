@@ -1,0 +1,1302 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pruebas del motor de cálculo</title>
+<link rel="stylesheet" href="css/estilo.css">
+<style>
+  #app { max-width: 780px; padding: 20px; }
+  .caso { padding: 9px 12px; border-radius: 8px; margin-bottom: 5px; font-size: 14px;
+          display: flex; gap: 10px; align-items: flex-start; }
+  .ok   { background: var(--positivo-suave); color: var(--positivo); }
+  .mal  { background: var(--negativo-suave); color: var(--negativo); }
+  .caso .d { flex: 1; }
+  .caso .detalle { display: block; font-size: 12px; opacity: .85; margin-top: 3px;
+                   font-family: ui-monospace, Consolas, monospace; }
+  .grupo-pruebas { margin: 26px 0 10px; font-size: 13px; font-weight: 700;
+                   text-transform: uppercase; letter-spacing: .07em; color: var(--tinta-suave); }
+  #resumen { position: sticky; top: 0; padding: 16px; border-radius: 14px; margin-bottom: 20px;
+             font-weight: 700; font-size: 18px; z-index: 10; }
+</style>
+</head>
+<body>
+<div id="app">
+  <h1>Pruebas del motor</h1>
+  <p class="mini">Comprueba que las cuentas cuadran siempre al céntimo. Si algo sale en rojo, hay un fallo real.</p>
+  <div id="resumen">Ejecutando…</div>
+  <div id="salida"></div>
+</div>
+
+<script src="js/util.js"></script>
+<script src="js/calculo.js"></script>
+<script src="js/alcohol.js"></script>
+<script src="js/parser-ticket.js"></script>
+<script src="js/qr.js"></script>
+<script src="js/compartir.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  var totales = { ok: 0, mal: 0 };
+  var salida = document.getElementById('salida');
+
+  function grupo(nombre) {
+    var d = document.createElement('div');
+    d.className = 'grupo-pruebas';
+    d.textContent = nombre;
+    salida.appendChild(d);
+  }
+
+  function comprobar(nombre, condicion, detalle) {
+    var ok = !!condicion;
+    totales[ok ? 'ok' : 'mal']++;
+    var d = document.createElement('div');
+    d.className = 'caso ' + (ok ? 'ok' : 'mal');
+    d.innerHTML = '<span>' + (ok ? '✅' : '❌') + '</span><span class="d">' +
+      Util.esc(nombre) + (detalle ? '<span class="detalle">' + Util.esc(detalle) + '</span>' : '') +
+      '</span>';
+    salida.appendChild(d);
+  }
+
+  function suma(o) { var t = 0; for (var k in o) if (o.hasOwnProperty(k)) t += o[k]; return t; }
+  function json(o) { return JSON.stringify(o); }
+
+  // =====================================================================
+  grupo('1 · Reparto y redondeo (método del mayor resto)');
+  // =====================================================================
+
+  var r = Calculo.repartirIgual(10000, ['a', 'b', 'c']);
+  comprobar('100 € entre 3 suma exactamente 100 €',
+    suma(r) === 10000, json(r) + ' → ' + suma(r));
+  comprobar('100 € entre 3 da 33,34 / 33,33 / 33,33',
+    r.a === 3334 && r.b === 3333 && r.c === 3333, json(r));
+
+  var r2 = Calculo.repartirIgual(1, ['a', 'b', 'c']);
+  comprobar('1 céntimo entre 3: solo uno lo paga y suma 1',
+    suma(r2) === 1, json(r2));
+
+  var r3 = Calculo.repartirIgual(0, ['a', 'b']);
+  comprobar('0 € entre 2 da 0 a cada uno', suma(r3) === 0 && r3.a === 0, json(r3));
+
+  var r4 = Calculo.repartirPorPesos(-10000, { a: 1, b: 1, c: 1 });
+  comprobar('Importe negativo (devolución) suma exactamente -100 €',
+    suma(r4) === -10000, json(r4));
+
+  var r5 = Calculo.repartirPorPesos(10000, { a: 2, b: 1, c: 1 });
+  comprobar('Por participaciones 2:1:1 → 50 / 25 / 25',
+    r5.a === 5000 && r5.b === 2500 && r5.c === 2500 && suma(r5) === 10000, json(r5));
+
+  var r6 = Calculo.repartirPorPesos(10000, { a: 0, b: 0 });
+  comprobar('Si todos los pesos son cero, se reparte a partes iguales',
+    suma(r6) === 10000 && r6.a === 5000, json(r6));
+
+  var r7 = Calculo.repartirPorPesos(10001, { a: 1, b: 1, c: 1, d: 1, e: 1, f: 1, g: 1 });
+  comprobar('100,01 € entre 7 suma exactamente 100,01 €',
+    suma(r7) === 10001, 'suma = ' + suma(r7));
+
+  var maxDif = 0;
+  for (var k in r7) if (r7.hasOwnProperty(k)) maxDif = Math.max(maxDif, Math.abs(r7[k] - 10001 / 7));
+  comprobar('Nadie se aleja más de 1 céntimo de su parte exacta',
+    maxDif < 1, 'desviación máxima = ' + maxDif.toFixed(4) + ' céntimos');
+
+  // Reparto determinista: mismas entradas, mismo resultado
+  comprobar('El reparto es determinista (misma entrada, mismo resultado)',
+    json(Calculo.repartirIgual(10000, ['a', 'b', 'c'])) === json(Calculo.repartirIgual(10000, ['a', 'b', 'c'])));
+
+  // Aleatorio: la suma tiene que cuadrar siempre
+  var falloAleatorio = null;
+  for (var it = 0; it < 3000; it++) {
+    var n = 2 + Math.floor(Math.random() * 9);
+    var total = Math.floor(Math.random() * 2000000) - 500000;
+    var pesos = {};
+    for (var p = 0; p < n; p++) pesos['p' + p] = Math.floor(Math.random() * 10);
+    var res = Calculo.repartirPorPesos(total, pesos);
+    if (suma(res) !== total) { falloAleatorio = { total: total, pesos: pesos, res: res }; break; }
+  }
+  comprobar('3.000 repartos al azar: la suma cuadra siempre',
+    falloAleatorio === null, falloAleatorio ? json(falloAleatorio) : '3.000/3.000 correctos');
+
+  // =====================================================================
+  grupo('2 · Reparto de ticket por artículos');
+  // =====================================================================
+
+  // El caso que justifica la app: 10 personas, 8 beben vino
+  var personas10 = [];
+  for (var i = 0; i < 10; i++) personas10.push('p' + i);
+  var beben = personas10.slice(0, 8);
+
+  var asigVino = {};
+  for (i = 0; i < beben.length; i++) asigVino[beben[i]] = 1;
+
+  var ticketVino = {
+    articulos: [
+      { id: 'a1', nombre: 'Menú', cantidad: 10, totalCentimos: 15000,
+        asignaciones: (function () { var o = {}; for (var j = 0; j < 10; j++) o['p' + j] = 1; return o; })() },
+      { id: 'a2', nombre: 'Vino', cantidad: 4, totalCentimos: 4800, asignaciones: asigVino }
+    ],
+    cargos: []
+  };
+
+  var repVino = Calculo.repartirTicket(ticketVino, personas10);
+  comprobar('Vino: los 8 que beben pagan 6 € de vino, los 2 que no, 0 €',
+    repVino.porPersona.p0 === 1500 + 600 && repVino.porPersona.p9 === 1500,
+    'bebedor = ' + repVino.porPersona.p0 + ' · abstemio = ' + repVino.porPersona.p9);
+  comprobar('Vino: el reparto suma exactamente el total del ticket (198 €)',
+    suma(repVino.porPersona) === 19800, 'suma = ' + suma(repVino.porPersona));
+
+  // 3 cervezas entre 2 personas: 2 y 1
+  var ticketCervezas = {
+    articulos: [{ id: 'c1', nombre: 'Cerveza', cantidad: 3, totalCentimos: 900,
+                  asignaciones: { ana: 2, bru: 1 } }],
+    cargos: []
+  };
+  var repC = Calculo.repartirTicket(ticketCervezas, ['ana', 'bru']);
+  comprobar('3 cervezas de 3 € repartidas 2 y 1 → 6 € y 3 €',
+    repC.porPersona.ana === 600 && repC.porPersona.bru === 300, json(repC.porPersona));
+
+  // Artículos sin asignar → cuenta común
+  var ticketComun = {
+    articulos: [
+      { id: 'x1', nombre: 'Reclamado', totalCentimos: 1000, asignaciones: { ana: 1 } },
+      { id: 'x2', nombre: 'Sin asignar', totalCentimos: 900, asignaciones: {} }
+    ],
+    cargos: []
+  };
+  var repCom = Calculo.repartirTicket(ticketComun, ['ana', 'bru', 'car']);
+  comprobar('Lo que nadie reclama se reparte entre todos',
+    repCom.porPersona.ana === 1300 && repCom.porPersona.bru === 300 && repCom.porPersona.car === 300,
+    json(repCom.porPersona));
+  comprobar('Se detectan los artículos sin asignar',
+    repCom.sinAsignar.length === 1 && repCom.sinAsignar[0].id === 'x2');
+
+  // IVA + propina proporcionales (el caso de la ensalada y el chuletón)
+  var ticketResto = {
+    articulos: [
+      { id: 'e', nombre: 'Ensalada', totalCentimos: 1400, asignaciones: { ana: 1 } },
+      { id: 'ch', nombre: 'Chuletón', totalCentimos: 5800, asignaciones: { bru: 1 } }
+    ],
+    cargos: [
+      { tipo: 'iva', etiqueta: 'IVA 10 %', centimos: 720 },
+      { tipo: 'propina', etiqueta: 'Propina', centimos: 800 }
+    ]
+  };
+  var repR = Calculo.repartirTicket(ticketResto, ['ana', 'bru']);
+  comprobar('IVA y propina van en proporción a lo consumido, no a medias',
+    repR.porPersona.ana < repR.porPersona.bru / 3,
+    'ensalada = ' + repR.porPersona.ana + ' · chuletón = ' + repR.porPersona.bru);
+  comprobar('Restaurante: las partes suman exactamente el total (87,20 €)',
+    suma(repR.porPersona) === 8720, 'suma = ' + suma(repR.porPersona));
+  comprobar('La propina a partes iguales habría sido injusta',
+    repR.porPersona.ana !== 1400 + 760,
+    'a partes iguales pagaría ' + (1400 + 760) + ', proporcional paga ' + repR.porPersona.ana);
+
+  // Descuento global (negativo)
+  var ticketDto = {
+    articulos: [
+      { id: 'd1', totalCentimos: 3000, asignaciones: { ana: 1 } },
+      { id: 'd2', totalCentimos: 1000, asignaciones: { bru: 1 } }
+    ],
+    cargos: [{ tipo: 'descuento', etiqueta: 'Dto. 10 %', centimos: -400 }]
+  };
+  var repD = Calculo.repartirTicket(ticketDto, ['ana', 'bru']);
+  comprobar('El descuento se reparte en proporción (3:1)',
+    repD.porPersona.ana === 2700 && repD.porPersona.bru === 900, json(repD.porPersona));
+  comprobar('Con descuento la suma sigue siendo exacta (36 €)',
+    suma(repD.porPersona) === 3600, 'suma = ' + suma(repD.porPersona));
+
+  // Cuadrar contra un total distinto
+  var repObj = Calculo.repartirTicket(ticketDto, ['ana', 'bru'], 3617);
+  comprobar('Si se fuerza otro total, el reparto cuadra con ese total',
+    suma(repObj.porPersona) === 3617, 'suma = ' + suma(repObj.porPersona));
+
+  // Ticket con muchas líneas: caso realista de supermercado
+  var arts = [], tot = 0;
+  for (i = 0; i < 40; i++) {
+    var c = 37 + i * 13;
+    tot += c;
+    arts.push({ id: 'g' + i, totalCentimos: c, asignaciones: (i % 3 === 0) ? { ana: 1 } : {} });
+  }
+  var repSuper = Calculo.repartirTicket({ articulos: arts, cargos: [] }, ['ana', 'bru', 'car']);
+  comprobar('Ticket de supermercado con 40 líneas: suma exacta',
+    suma(repSuper.porPersona) === tot, 'suma = ' + suma(repSuper.porPersona) + ' / total = ' + tot);
+
+  // =====================================================================
+  grupo('3 · Gastos completos y validación');
+  // =====================================================================
+
+  function gasto(o) {
+    return Object.assign({
+      id: 'g1', tipo: 'gasto', titulo: 'Prueba', fecha: '2025-09-01',
+      divisa: 'EUR', tasa: 1, totalCentimos: 0,
+      pagadores: [], reparto: { modo: 'iguales', participantes: [] }
+    }, o);
+  }
+
+  var g1 = gasto({
+    totalCentimos: 10000,
+    pagadores: [{ participanteId: 'ana', centimos: 10000 }],
+    reparto: { modo: 'iguales', participantes: ['ana', 'bru', 'car'] }
+  });
+  var d1 = Calculo.repartirGasto(g1, ['ana', 'bru', 'car']);
+  comprobar('Gasto a partes iguales: suma exacta', suma(d1) === 10000, json(d1));
+
+  var g2 = gasto({
+    totalCentimos: 10000,
+    pagadores: [{ participanteId: 'ana', centimos: 6000 }, { participanteId: 'bru', centimos: 4000 }],
+    reparto: { modo: 'iguales', participantes: ['ana', 'bru'] }
+  });
+  var pag2 = Calculo.pagosDelGasto(g2);
+  comprobar('Varios pagadores: lo pagado suma el total',
+    suma(pag2) === 10000 && pag2.ana === 6000, json(pag2));
+
+  var g3 = gasto({
+    totalCentimos: 10000,
+    pagadores: [{ participanteId: 'ana', centimos: 10000 }],
+    reparto: { modo: 'porcentaje', participantes: ['ana', 'bru', 'car'],
+               porcentaje: { ana: 5000, bru: 3000, car: 2000 } }
+  });
+  var d3 = Calculo.repartirGasto(g3, []);
+  comprobar('Reparto por porcentajes 50/30/20',
+    d3.ana === 5000 && d3.bru === 3000 && d3.car === 2000 && suma(d3) === 10000, json(d3));
+
+  var g4 = gasto({
+    totalCentimos: 10000,
+    pagadores: [{ participanteId: 'ana', centimos: 10000 }],
+    reparto: { modo: 'exacto', participantes: ['ana', 'bru'], exacto: { ana: 7000, bru: 3000 } }
+  });
+  var d4 = Calculo.repartirGasto(g4, []);
+  comprobar('Cantidades exactas se respetan tal cual',
+    d4.ana === 7000 && d4.bru === 3000, json(d4));
+
+  var g5 = gasto({
+    totalCentimos: 10000,
+    pagadores: [{ participanteId: 'ana', centimos: 10000 }],
+    reparto: { modo: 'exacto', participantes: ['ana', 'bru'], exacto: { ana: 7000, bru: 2000 } }
+  });
+  var v5 = Calculo.validarGasto(g5, []);
+  comprobar('Cantidades exactas que no cuadran: se avisa',
+    !v5.valido && v5.errores.some(function (e) { return e.campo === 'reparto'; }),
+    v5.errores.map(function (e) { return e.mensaje; }).join(' | '));
+  comprobar('...pero los balances no se rompen: se normaliza a 100 €',
+    suma(Calculo.repartirGasto(g5, [])) === 10000);
+
+  var v6 = Calculo.validarGasto(gasto({
+    titulo: '', totalCentimos: 0, pagadores: [],
+    reparto: { modo: 'iguales', participantes: [] }
+  }), []);
+  comprobar('Un gasto vacío da errores de título, importe, pagador y participantes',
+    v6.errores.length >= 4, v6.errores.length + ' errores');
+
+  // =====================================================================
+  grupo('4 · Balances');
+  // =====================================================================
+
+  var grupoPrueba = {
+    id: 'gr1', divisaBase: 'EUR',
+    participantes: [{ id: 'ana', nombre: 'Ana' }, { id: 'bru', nombre: 'Bruno' }, { id: 'car', nombre: 'Carla' }]
+  };
+
+  var gastosPrueba = [
+    gasto({ id: 'x1', totalCentimos: 9000, pagadores: [{ participanteId: 'ana', centimos: 9000 }],
+            reparto: { modo: 'iguales', participantes: ['ana', 'bru', 'car'] } }),
+    gasto({ id: 'x2', totalCentimos: 3000, pagadores: [{ participanteId: 'bru', centimos: 3000 }],
+            reparto: { modo: 'iguales', participantes: ['ana', 'bru'] } })
+  ];
+
+  var bal = Calculo.balances(grupoPrueba, gastosPrueba);
+  comprobar('La suma de todos los saldos netos es exactamente 0',
+    suma(bal.neto) === 0, json(bal.neto));
+  comprobar('Ana pagó 90 y consumió 30+15 → le deben 45 €',
+    bal.neto.ana === 4500, 'neto Ana = ' + bal.neto.ana);
+  comprobar('Bruno pagó 30 y consumió 30+15 → debe 15 €',
+    bal.neto.bru === -1500, 'neto Bruno = ' + bal.neto.bru);
+  comprobar('Carla no pagó nada y consumió 30 → debe 30 €',
+    bal.neto.car === -3000, 'neto Carla = ' + bal.neto.car);
+
+  // Balance con céntimos rebeldes
+  var gastosFeos = [];
+  for (i = 0; i < 25; i++) {
+    gastosFeos.push(gasto({
+      id: 'f' + i,
+      totalCentimos: 100 + i * 7,
+      pagadores: [{ participanteId: ['ana', 'bru', 'car'][i % 3], centimos: 100 + i * 7 }],
+      reparto: { modo: 'iguales', participantes: ['ana', 'bru', 'car'] }
+    }));
+  }
+  var balFeo = Calculo.balances(grupoPrueba, gastosFeos);
+  comprobar('25 gastos con importes feos: los netos siguen sumando 0',
+    suma(balFeo.neto) === 0, json(balFeo.neto));
+
+  // =====================================================================
+  grupo('5 · Liquidación');
+  // =====================================================================
+
+  var pagos = Calculo.liquidar(bal.neto);
+  comprobar('Se propone como mucho n-1 transferencias',
+    pagos.length <= 2, pagos.length + ' transferencias');
+  var netoTrasPagar = Object.assign({}, bal.neto);
+  for (i = 0; i < pagos.length; i++) {
+    netoTrasPagar[pagos[i].de] += pagos[i].centimos;
+    netoTrasPagar[pagos[i].a] -= pagos[i].centimos;
+  }
+  var todosCero = true;
+  for (k in netoTrasPagar) if (netoTrasPagar.hasOwnProperty(k) && netoTrasPagar[k] !== 0) todosCero = false;
+  comprobar('Tras hacer los pagos propuestos, todos quedan a cero',
+    todosCero, json(netoTrasPagar));
+
+  // El caso clásico: A debe a B y B debe a C → A paga a C
+  var cadena = Calculo.liquidar({ a: -1000, b: 0, c: 1000 });
+  comprobar('Deuda en cadena se acorta a una sola transferencia',
+    cadena.length === 1 && cadena[0].de === 'a' && cadena[0].a === 'c', json(cadena));
+
+  comprobar('Grupo ya en paz: no se propone ninguna transferencia',
+    Calculo.liquidar({ a: 0, b: 0 }).length === 0);
+
+  // Liquidación al azar
+  var falloLiq = null;
+  for (it = 0; it < 500; it++) {
+    var n2 = 2 + Math.floor(Math.random() * 8);
+    var netos = {}, acumulado = 0;
+    for (p = 0; p < n2 - 1; p++) {
+      var v2 = Math.floor(Math.random() * 200000) - 100000;
+      netos['q' + p] = v2;
+      acumulado += v2;
+    }
+    netos['q' + (n2 - 1)] = -acumulado;
+    var pg = Calculo.liquidar(netos);
+    if (pg.length > n2 - 1) { falloLiq = { netos: netos, pagos: pg }; break; }
+    var tras = Object.assign({}, netos);
+    for (i = 0; i < pg.length; i++) { tras[pg[i].de] += pg[i].centimos; tras[pg[i].a] -= pg[i].centimos; }
+    for (k in tras) if (tras.hasOwnProperty(k) && tras[k] !== 0) { falloLiq = { netos: netos, tras: tras }; break; }
+    if (falloLiq) break;
+  }
+  comprobar('500 liquidaciones al azar: nunca más de n-1 pagos y siempre cierran a cero',
+    falloLiq === null, falloLiq ? json(falloLiq) : '500/500 correctas');
+
+  // Deudas directas, sin simplificar
+  var directas = Calculo.deudasDirectas(grupoPrueba, gastosPrueba);
+  var totalDirectas = 0;
+  for (i = 0; i < directas.length; i++) totalDirectas += directas[i].centimos;
+  comprobar('Deudas directas: se compensan los pares y cubren toda la deuda',
+    totalDirectas === 4500, json(directas));
+
+  // =====================================================================
+  grupo('6 · Multidivisa');
+  // =====================================================================
+
+  var gDivisa = gasto({
+    totalCentimos: 10000, divisa: 'USD', tasa: 0.92,
+    pagadores: [{ participanteId: 'ana', centimos: 10000 }],
+    reparto: { modo: 'iguales', participantes: ['ana', 'bru', 'car'] }
+  });
+  var enBase = Calculo.gastoEnBase(gDivisa, ['ana', 'bru', 'car']);
+  comprobar('100 $ a 0,92 son 92 € en la divisa base',
+    enBase.totalBase === 9200, 'total base = ' + enBase.totalBase);
+  comprobar('Tras convertir, lo debido suma exactamente el total convertido',
+    suma(enBase.debido) === 9200, json(enBase.debido));
+  comprobar('Tras convertir, lo pagado suma exactamente el total convertido',
+    suma(enBase.pagado) === 9200, json(enBase.pagado));
+
+  var grupoMix = {
+    id: 'gm', divisaBase: 'EUR',
+    participantes: [{ id: 'ana' }, { id: 'bru' }, { id: 'car' }]
+  };
+  var balMix = Calculo.balances(grupoMix, [gDivisa, gastosPrueba[0], gastosPrueba[1]]);
+  comprobar('Mezclando divisas, los netos siguen sumando 0',
+    suma(balMix.neto) === 0, json(balMix.neto));
+
+  // Una tasa rara no debe romper nada
+  var gRaro = gasto({
+    totalCentimos: 33333, divisa: 'JPY', tasa: 0.00614,
+    pagadores: [{ participanteId: 'ana', centimos: 33333 }],
+    reparto: { modo: 'iguales', participantes: ['ana', 'bru', 'car'] }
+  });
+  var baseRaro = Calculo.gastoEnBase(gRaro, ['ana', 'bru', 'car']);
+  comprobar('Con una tasa de muchos decimales, pagado y debido coinciden',
+    suma(baseRaro.debido) === suma(baseRaro.pagado) && suma(baseRaro.debido) === baseRaro.totalBase,
+    'total = ' + baseRaro.totalBase + ' · debido = ' + suma(baseRaro.debido));
+
+  // =====================================================================
+  grupo('7 · Gasto con ticket integrado');
+  // =====================================================================
+
+  var gTicket = gasto({
+    totalCentimos: 8720,
+    pagadores: [{ participanteId: 'ana', centimos: 8720 }],
+    reparto: { modo: 'articulos', participantes: ['ana', 'bru'] },
+    ticket: ticketResto
+  });
+  var dTicket = Calculo.repartirGasto(gTicket, ['ana', 'bru']);
+  comprobar('Gasto en modo artículos: la suma es el total del gasto',
+    suma(dTicket) === 8720, json(dTicket));
+  comprobar('El gasto con ticket es válido cuando las líneas cuadran',
+    Calculo.validarGasto(gTicket, []).valido);
+
+  var gTicketMal = Object.assign({}, gTicket, { totalCentimos: 9000 });
+  var vTicket = Calculo.validarGasto(gTicketMal, []);
+  comprobar('Si el ticket no cuadra con el total, se avisa (no se calla)',
+    !vTicket.valido && vTicket.errores.some(function (e) { return e.campo === 'ticket'; }),
+    vTicket.errores.map(function (e) { return e.mensaje; }).join(' | '));
+
+  var vT = Calculo.validarTicket({
+    articulos: [{ id: 'a', totalCentimos: 1000 }],
+    cargos: [{ centimos: 100 }],
+    totalDetectadoCentimos: 1500
+  });
+  comprobar('Ticket escaneado que no cuadra: se detecta la diferencia',
+    !vT.cuadra && vT.diferencia === 400, json(vT));
+
+  var vT2 = Calculo.validarTicket({
+    articulos: [{ id: 'a', totalCentimos: 1000 }],
+    cargos: [],
+    totalDetectadoCentimos: 1001
+  });
+  // Antes se daba por buena («cuadra») y se guardaba la suma de las líneas
+  comprobar('Diferencia de 1 céntimo: no cuadra, pero se marca como redondeo del ticket',
+    !vT2.cuadra && vT2.redondeo === true && vT2.diferencia === 1, json(vT2));
+
+  // =====================================================================
+  grupo('8 · Estadísticas');
+  // =====================================================================
+
+  var gastosCat = [
+    gasto({ id: 'c1', categoria: 'comida', totalCentimos: 5000, fecha: '2025-09-03',
+            pagadores: [{ participanteId: 'ana', centimos: 5000 }],
+            reparto: { modo: 'iguales', participantes: ['ana', 'bru'] } }),
+    gasto({ id: 'c2', categoria: 'comida', totalCentimos: 2000, fecha: '2025-09-14',
+            pagadores: [{ participanteId: 'bru', centimos: 2000 }],
+            reparto: { modo: 'iguales', participantes: ['ana', 'bru'] } }),
+    gasto({ id: 'c3', categoria: 'transporte', totalCentimos: 3000, fecha: '2025-10-02',
+            pagadores: [{ participanteId: 'ana', centimos: 3000 }],
+            reparto: { modo: 'iguales', participantes: ['ana', 'bru'] } })
+  ];
+  var porCat = Calculo.totalPorCategoria(grupoPrueba, gastosCat);
+  comprobar('Total por categoría', porCat.comida === 7000 && porCat.transporte === 3000, json(porCat));
+
+  var porMes = Calculo.totalPorMes(gastosCat);
+  comprobar('Total por mes', porMes['2025-09'] === 7000 && porMes['2025-10'] === 3000, json(porMes));
+
+  comprobar('Total gastado del grupo', Calculo.totalGastado(gastosCat) === 10000);
+
+  var consumo = Calculo.consumoPorPersona(grupoPrueba, gastosCat);
+  comprobar('Consumo por persona (50 € cada una)',
+    consumo.ana === 5000 && consumo.bru === 5000, json(consumo));
+
+  // Un pago de liquidación no cuenta como gasto
+  var conPago = gastosCat.concat([gasto({
+    id: 'p1', tipo: 'pago', titulo: 'Pago', totalCentimos: 1000,
+    pagadores: [{ participanteId: 'bru', centimos: 1000 }],
+    reparto: { modo: 'exacto', participantes: ['ana'], exacto: { ana: 1000 } }
+  })]);
+  comprobar('Los pagos de liquidación no inflan el total gastado',
+    Calculo.totalGastado(conPago) === 10000);
+  var balConPago = Calculo.balances(grupoPrueba, conPago);
+  comprobar('Un pago de liquidación sí mueve los saldos',
+    suma(balConPago.neto) === 0 && balConPago.neto.bru > Calculo.balances(grupoPrueba, gastosCat).neto.bru,
+    json(balConPago.neto));
+
+  // =====================================================================
+  grupo('9 · Utilidades de formato');
+  // =====================================================================
+
+  comprobar('aCentimos con formato español "1.234,56" → 123456',
+    Util.aCentimos('1.234,56') === 123456, String(Util.aCentimos('1.234,56')));
+  comprobar('aCentimos con formato inglés "1234.56" → 123456',
+    Util.aCentimos('1234.56') === 123456, String(Util.aCentimos('1234.56')));
+  comprobar('aCentimos con símbolo "12,50 €" → 1250',
+    Util.aCentimos('12,50 €') === 1250, String(Util.aCentimos('12,50 €')));
+  comprobar('aCentimos con basura → 0', Util.aCentimos('abc') === 0);
+  // El separador entre la cifra y el símbolo es un espacio duro (U+00A0),
+  // a propósito, para que el importe no se parta entre dos líneas.
+  var ND = ' ';
+  comprobar('dinero(123456) → "1.234,56 €"',
+    Util.dinero(123456) === '1.234,56' + ND + '€', Util.dinero(123456));
+  comprobar('dinero(-500) → "-5,00 €"', Util.dinero(-500) === '-5,00' + ND + '€', Util.dinero(-500));
+  comprobar('dinero(5) → "0,05 €"', Util.dinero(5) === '0,05' + ND + '€', Util.dinero(5));
+  comprobar('El importe usa espacio duro y no se parte de línea',
+    Util.dinero(100).indexOf(ND) > 0);
+  comprobar('iniciales("Ana García") → "AG"', Util.iniciales('Ana García') === 'AG');
+  comprobar('normalizar quita tildes', Util.normalizar('Melocotón') === 'melocoton', Util.normalizar('Melocotón'));
+
+  // =====================================================================
+  if (typeof Parser !== 'undefined') {
+    grupo('10 · Parser de tickets españoles');
+
+    var ticketMercadona =
+      'MERCADONA S.A.\n' +
+      'C/ MAYOR 12  MADRID\n' +
+      'TELEFONO: 900500103\n' +
+      '01/09/2025 18:42  OP: 2841\n' +
+      '--------------------------------\n' +
+      'Descripcion    P. Unit  Importe\n' +
+      '2 LECHE ENTERA   0,89     1,78\n' +
+      '1 PAN INTEGRAL            0,85\n' +
+      '3 CERVEZA MAHOU  1,20     3,60\n' +
+      '1 QUESO CURADO            4,95\n' +
+      '--------------------------------\n' +
+      'TOTAL (€)                11,18\n' +
+      'TARJETA BANCARIA         11,18\n' +
+      'IVA  BASE  CUOTA\n' +
+      '10%  10,16  1,02\n' +
+      'GRACIAS POR SU COMPRA\n';
+
+    var pM = Parser.analizar(ticketMercadona);
+    comprobar('Mercadona: se detectan 4 artículos',
+      pM.articulos.length === 4,
+      pM.articulos.length + ' artículos: ' + pM.articulos.map(function (a) { return a.nombre; }).join(', '));
+    comprobar('Mercadona: se detecta el total 11,18 €',
+      pM.totalDetectadoCentimos === 1118, String(pM.totalDetectadoCentimos));
+    comprobar('Mercadona: la cerveza sale con cantidad 3 y 3,60 €',
+      (function () {
+        for (var q = 0; q < pM.articulos.length; q++) {
+          if (pM.articulos[q].nombre.indexOf('CERVEZA') >= 0) {
+            return pM.articulos[q].cantidad === 3 && pM.articulos[q].totalCentimos === 360;
+          }
+        }
+        return false;
+      })(), json(pM.articulos));
+    comprobar('Mercadona: no se cuela la línea de TARJETA como artículo',
+      !pM.articulos.some(function (a) { return a.nombre.indexOf('TARJETA') >= 0; }));
+    comprobar('Mercadona: no se cuela el pie "GRACIAS POR SU COMPRA"',
+      !pM.articulos.some(function (a) { return a.nombre.indexOf('GRACIAS') >= 0; }));
+    comprobar('Mercadona: no se cuela la fecha como artículo',
+      !pM.articulos.some(function (a) { return /\d{2}\/\d{2}\/\d{4}/.test(a.nombre); }));
+    comprobar('Mercadona: los artículos suman el total detectado',
+      Calculo.sumaArticulos(pM) === pM.totalDetectadoCentimos,
+      Calculo.sumaArticulos(pM) + ' vs ' + pM.totalDetectadoCentimos);
+
+    var ticketResto2 =
+      'RESTAURANTE EL PUERTO\n' +
+      'MESA 7   2 PAX\n' +
+      '2 CROQUETAS       6,50    13,00\n' +
+      '1 ENSALADA MIXTA          14,00\n' +
+      '1 CHULETON                58,00\n' +
+      '2 VINO RIOJA      9,00    18,00\n' +
+      'SUBTOTAL                 103,00\n' +
+      'IVA 10%                   10,30\n' +
+      'PROPINA                    8,00\n' +
+      'TOTAL A PAGAR            121,30\n';
+
+    var pR = Parser.analizar(ticketResto2);
+    comprobar('Restaurante: 4 artículos',
+      pR.articulos.length === 4, pR.articulos.map(function (a) { return a.nombre; }).join(', '));
+    comprobar('Restaurante: total 121,30 €',
+      pR.totalDetectadoCentimos === 12130, String(pR.totalDetectadoCentimos));
+    comprobar('Restaurante: se detecta la propina de 8 €',
+      pR.cargos.some(function (c) { return c.tipo === 'propina' && c.centimos === 800; }), json(pR.cargos));
+    comprobar('Restaurante: se detecta el IVA de 10,30 €',
+      pR.cargos.some(function (c) { return c.tipo === 'iva' && c.centimos === 1030; }), json(pR.cargos));
+    comprobar('Restaurante: SUBTOTAL no se cuela como artículo',
+      !pR.articulos.some(function (a) { return a.nombre.indexOf('SUBTOTAL') >= 0; }));
+    comprobar('Restaurante: artículos + cargos = total detectado',
+      Calculo.totalTicket(pR) === pR.totalDetectadoCentimos,
+      Calculo.totalTicket(pR) + ' vs ' + pR.totalDetectadoCentimos);
+
+    var ticketDto2 =
+      'CARREFOUR\n' +
+      'AGUA 1,5L x6              2,40\n' +
+      'ACEITE OLIVA              9,95\n' +
+      'DTO. PROMOCION           -1,50\n' +
+      'TOTAL                    10,85\n';
+    var pDto = Parser.analizar(ticketDto2);
+    comprobar('Carrefour: el descuento se guarda como cargo negativo',
+      pDto.cargos.some(function (c) { return c.tipo === 'descuento' && c.centimos === -150; }), json(pDto.cargos));
+    comprobar('Carrefour: cuadra con el total',
+      Calculo.totalTicket(pDto) === pDto.totalDetectadoCentimos,
+      Calculo.totalTicket(pDto) + ' vs ' + pDto.totalDetectadoCentimos);
+
+    var ticketPeso =
+      'FRUTERIA LA HUERTA\n' +
+      '1,234 KG PLATANO     1,95     2,41\n' +
+      '0,850 KG TOMATE      2,20     1,87\n' +
+      'TOTAL                          4,28\n';
+    var pPeso = Parser.analizar(ticketPeso);
+    comprobar('Frutería: los productos por peso se leen bien',
+      pPeso.articulos.length === 2 && pPeso.articulos[0].totalCentimos === 241,
+      json(pPeso.articulos));
+
+    // Fallo real observado midiendo el OCR: mete espacios dentro del importe
+    var ticketEspacios =
+      'SUPER TEST\n' +
+      '1 ACEITE OLIVA             9, 95\n' +
+      '2 LECHE ENTERA    0,89     1, 78\n' +
+      '1 JAMON SERRANO           12 ,50\n' +
+      'TOTAL                     24,23\n';
+    var pEsp = Parser.analizar(ticketEspacios);
+    comprobar('Importes con espacios («9, 95») se leen igualmente',
+      pEsp.articulos.length === 3, json(pEsp.articulos.map(function (a) { return a.nombre; })));
+    comprobar('«9, 95» se interpreta como 9,95 €',
+      pEsp.articulos.some(function (a) { return a.totalCentimos === 995; }),
+      json(pEsp.articulos.map(function (a) { return a.totalCentimos; })));
+    comprobar('«12 ,50» se interpreta como 12,50 €',
+      pEsp.articulos.some(function (a) { return a.totalCentimos === 1250; }),
+      json(pEsp.articulos.map(function (a) { return a.totalCentimos; })));
+    comprobar('Con los espacios arreglados, el ticket cuadra',
+      Calculo.sumaArticulos(pEsp) === pEsp.totalDetectadoCentimos,
+      Calculo.sumaArticulos(pEsp) + ' vs ' + pEsp.totalDetectadoCentimos);
+
+    // Palabras clave que aparecen DENTRO del nombre de un producto.
+    // «ACEITE OLIVA» contiene «IVA» y estuvo desapareciendo del ticket.
+    var ticketTrampas =
+      'SUPERMERCADO\n' +
+      '1 ACEITE DE OLIVA          9,95\n' +
+      '1 BASE DE PIZZA            1,80\n' +
+      '2 SERVILLETAS              2,40\n' +
+      '1 PRECIO ESPECIAL ATUN     3,15\n' +
+      'BASE IMPONIBLE            15,73\n' +
+      'IVA 21%                    1,57\n' +
+      'TOTAL A PAGAR             17,30\n';
+    var pTr = Parser.analizar(ticketTrampas);
+    var nombresTr = pTr.articulos.map(function (a) { return a.nombre; });
+    comprobar('«ACEITE DE OLIVA» no se confunde con una línea de IVA',
+      nombresTr.some(function (n) { return n.indexOf('ACEITE') >= 0; }), json(nombresTr));
+    comprobar('«BASE DE PIZZA» no se confunde con la base imponible',
+      nombresTr.some(function (n) { return n.indexOf('PIZZA') >= 0; }), json(nombresTr));
+    comprobar('«SERVILLETAS» no se confunde con un cargo por servicio',
+      nombresTr.some(function (n) { return n.indexOf('SERVILLETAS') >= 0; }), json(nombresTr));
+    comprobar('Se leen los 4 artículos de la trampa', pTr.articulos.length === 4, json(nombresTr));
+    comprobar('«BASE IMPONIBLE» sí se reconoce como subtotal',
+      pTr.subtotalDetectadoCentimos === 1573, String(pTr.subtotalDetectadoCentimos));
+    comprobar('«IVA 21%» sí se reconoce como impuesto',
+      Calculo.totalTicket(pTr) === 1730,
+      Calculo.totalTicket(pTr) + ' vs 1730');
+
+    comprobar('Un texto sin nada aprovechable no revienta',
+      (function () {
+        try { var z = Parser.analizar('asdf\n\n---\n'); return z.articulos.length === 0; }
+        catch (e) { return false; }
+      })());
+  } else {
+    grupo('10 · Parser de tickets');
+    comprobar('parser-ticket.js está cargado', false, 'No se encontró el objeto Parser');
+  }
+
+  // =====================================================================
+  grupo('10b · Formatos reales del ticket español');
+  // =====================================================================
+
+  var pEuro = Parser.analizar('QUESO CURADO        4,95 €\nPAN                 0,85€\nTOTAL               5,80 €\n');
+  comprobar('«4,95 €» con el euro detrás se lee (antes daba 0 productos)',
+    pEuro.articulos.length === 2 && pEuro.articulos[0].totalCentimos === 495, json(pEuro.articulos.map(function (a) { return a.totalCentimos; })));
+  comprobar('…y el total con euro también', pEuro.totalDetectadoCentimos === 580, String(pEuro.totalDetectadoCentimos));
+
+  var pLetra = Parser.analizar('LECHE ENTERA      0,89 B\nTOMATE FRITO      1,25 A\nTOTAL             2,14\n');
+  comprobar('«0,89 B» con la letra del IVA detrás se lee',
+    pLetra.articulos.length === 2 && pLetra.articulos[0].totalCentimos === 89, json(pLetra.articulos.map(function (a) { return a.nombre + '=' + a.totalCentimos; })));
+
+  var pPeso = Parser.analizar('MERCADONA S.A.\nPLATANO CANARIAS\n1,234 kg 1,95 €/kg 2,41\nTERNERA FILETE\n0,512 kg 12,90 €/kg 6,60\nTOTAL 9,01\n');
+  comprobar('Peso en dos líneas (Mercadona): el nombre no se pierde',
+    pPeso.articulos.length === 2 && pPeso.articulos[0].nombre === 'PLATANO CANARIAS' && pPeso.articulos[0].totalCentimos === 241,
+    json(pPeso.articulos.map(function (a) { return a.nombre + ' ' + a.cantidad + ' = ' + a.totalCentimos; })));
+  comprobar('…con su peso como cantidad', Math.abs(pPeso.articulos[0].cantidad - 1.234) < 0.0001, String(pPeso.articulos[0].cantidad));
+  comprobar('…y cuadra con el total', Calculo.sumaArticulos(pPeso) === 901, String(Calculo.sumaArticulos(pPeso)));
+
+  var pAleman = Parser.analizar('BIER          4,50\nBREZEL        2,30\nSUMME         6,80\nMWST 19%      1,09\nBAR           10,00\nRÜCKGELD      3,20\n');
+  comprobar('Ticket alemán: «SUMME» es el total, no un producto (antes salía al doble)',
+    pAleman.articulos.length === 2 && pAleman.totalDetectadoCentimos === 680,
+    json(pAleman.articulos.map(function (a) { return a.nombre; })) + ' total=' + pAleman.totalDetectadoCentimos);
+  var pItaliano = Parser.analizar('PIZZA MARGHERITA   8,00\nBIRRA MORETTI      4,00\nCOPERTO            2,00\nTOTALE            14,00\n');
+  comprobar('Ticket italiano: «TOTALE» es el total', pItaliano.totalDetectadoCentimos === 1400 && pItaliano.articulos.length === 3,
+    json(pItaliano.articulos.map(function (a) { return a.nombre; })));
+  var pEuskera = Parser.analizar('ZURITO          1,50\nPINTXO          2,50\nGUZTIRA         4,00\n');
+  comprobar('Ticket en euskera: «GUZTIRA» es el total', pEuskera.totalDetectadoCentimos === 400 && pEuskera.articulos.length === 2,
+    json(pEuskera.articulos.map(function (a) { return a.nombre; })));
+
+  var pCubierto = Parser.analizar('2 MENU           24,00\n2 CUBIERTO  1,50  3,00\nTOTAL           27,00\n');
+  comprobar('El cubierto es un producto (lo paga quien estaba), no una propina',
+    pCubierto.articulos.length === 2 && !pCubierto.cargos.some(function (c) { return c.tipo === 'propina'; }),
+    json(pCubierto.articulos.map(function (a) { return a.nombre; })) + ' cargos=' + json(pCubierto.cargos));
+
+  var pSinTotal = Parser.analizar('CAÑA     1,80\nTAPA     2,50\n');
+  comprobar('Un ticket sin TOTAL lo dice (null), no se da por bueno', pSinTotal.totalDetectadoCentimos === null);
+
+  // =====================================================================
+  grupo('10c · Detector de bebidas con alcohol');
+  // =====================================================================
+
+  var SI_ALC = ['CERVEZA MAHOU 33CL', 'CAÑA', 'CANA MAHOU', '2 TERCIOS ESTRELLA', 'VINO TINTO CASA',
+                'RIOJA CRIANZA', 'RIBERA DEL DUERO', 'ALBARIÑO', 'COPA DE CAVA', 'GIN TONIC',
+                'RON COLA', 'CUBATA', 'CHUPITO DE HIERBAS', 'TINTO DE VERANO', 'SANGRIA JARRA',
+                'VERMUT DE GRIFO', 'SIDRA NATURAL', 'CREMA DE ORUJO', 'MOJITO', 'CERV.MAHOU',
+                'CLARA CON LIMON', 'CARAJILLO',
+                // Bar de tapas
+                'CERVEZA SIN GLUTEN', 'MAHOU SIN GLUTEN', 'CERVEZA GLUTEN FREE', 'CAÑA SIN GLUTEN',
+                'CERVEZA SIN FILTRAR', 'VINO SIN SULFITOS', 'ZURITO', 'TXIKITO', 'TERCIO MAHOU',
+                'QUINTO ESTRELLA', 'BOTELLIN', 'JARRA', 'JARRA CERVEZA', 'PINTA GUINNESS', 'CLARA',
+                'CLARA CON GASEOSA', 'VERMUT ROJO', 'VINO DE MESA', 'VINO DE LA CASA', 'COPA VINO BLANCO',
+                'VASO DE VINO', 'CHATO DE VINO', 'COPA DE RUEDA', 'VERDEJO DE RUEDA', 'VINO DE RUEDA',
+                'TINTO DE CRIANZA', 'VINO DE CRIANZA', 'RIOJA DE CRIANZA', 'RIBERA CRIANZA', 'COPA DE ANIS',
+                'CHUPITO DE ANIS', 'ANIS DEL MONO', 'PACHARAN', 'PATXARAN', 'ORUJO DE HIERBAS',
+                'AGUARDIENTE', 'ORUXO', 'HIERBAS IBICENCAS', 'CAFE IRLANDES', 'CARAJILLO DE BRANDY',
+                'CAÑA 1906', 'ESTRELLA GALICIA 1906', '1906 RESERVA ESPECIAL', 'VIÑA SOL',
+                'VIÑA ALBALI RESERVA', 'BOTELLA RAMON BILBAO', 'BOTELLA DE VINO', 'BOTELLA DE RIOJA',
+                'BOTELLA MOET', 'FREIXENET CARTA NEVADA', 'CODORNIU BRUT', 'CAVA BRUT NATURE',
+                'MARQUES DE CACERES', 'FINO DE JEREZ', 'TIO PEPE', 'REBUJITO', 'SOL Y SOMBRA',
+                'CERVEZA CON LIMON', 'CERVEZA 0,5L', 'CERVEZA 5,0%', 'MAHOU 5 ESTRELLAS',
+                // Sidrería
+                'BOTELLA SIDRA', 'BOTELLA DE SIDRA', 'SIDRA NATURAL SIN FILTRAR', 'SAGARDOA', 'TXAKOLI',
+                // Discoteca y copas
+                'COPA', 'COPA BALLANTINES CON COLA', 'CUBATA RON CON COCA COLA', 'RON CON COCA COLA',
+                'GINEBRA CON TONICA', 'VINO CON GASEOSA', 'TINTO CON GASEOSA', 'CERVEZA CON GASEOSA',
+                'WHISKY CON AGUA', 'BACARDI COLA', 'LARIOS COLA', 'BEEFEATER TONICA', 'VODKA TONICA',
+                'VODKA CON ZUMO', 'COPA CON REFRESCO', 'AGUA DE VALENCIA', 'JARRA AGUA DE VALENCIA',
+                'CHIVAS', 'JACK DANIELS', "JACK DANIEL'S COLA", 'BOMBAY SAPPHIRE', 'SEAGRAMS TONICA',
+                'CACIQUE COLA', 'JAGER', 'CHUPITO TEQUILA', 'BOTELLA ABSOLUT', 'CAIPIRINHA',
+                'COCTEL MARGARITA', 'GIN TONIC PREMIUM', 'RON BRUGAL', 'WHISKY JB', 'J&B COLA',
+                'DYC COLA', 'BRANDY SOBERANO', 'LICOR 43', 'BAILEYS', 'TEQUILA', 'HENDRICKS TONICA',
+                'JAGERBOMB', 'CAFE Y COPA', 'CERVEZA SIN GLUTEN 33CL', 'CERVEZA ARTESANA',
+                // Supermercado
+                'CERVEZA ESPECIAL LATA', 'MAHOU CLASICA PACK 6X33CL', 'CERV. ALHAMBRA RESERVA',
+                'VINO TINTO RIOJA CRIANZA', 'VINO BLANCO VERDEJO 75CL', 'CAVA BRUT', 'SIDRA EL GAITERO',
+                'LAMBRUSCO', 'CERVEZA PACK AHORRO 12 LATAS', 'SAN MIGUEL', 'CERVEZA PERLENBACHER',
+                'RON NEGRITA', 'CERVEZA DIA PACK 6',
+                // Restaurante
+                'RIOJA RESERVA', 'SANGRIA', 'CALIMOCHO', 'SPRITZ APEROL', 'BOTELLA PROTOS',
+                // Otros idiomas que el lector ya entiende
+                'BEER', 'PINT OF BEER', 'GLASS OF WINE', 'RED WINE', 'BIER', 'WEISSBIER', 'PILS',
+                'BIRRA MORETTI', 'VIN ROUGE', 'BIERE', 'WEIN', 'CIDER', 'VINHO VERDE', 'CERVEJA', 'PILSEN'];
+  var NO_ALC = ['CERVEZA SIN ALCOHOL', 'MAHOU 0,0', 'CERVEZA 0.0 TOSTADA', 'VINAGRE DE VINO',
+                'PIZZA MARGARITA', 'COPA DE HELADO', 'CLARAS DE HUEVO', 'AGUA MINERAL', 'COCA COLA ZERO',
+                'RABO DE TORO', 'PAN BLANCO', 'HAMBURGUESA DOBLE', 'POLLO AL VINO', 'ANIS ESTRELLADO',
+                'TE VERDE', 'TONICA', 'ZUMO DE NARANJA', 'CAFE SOLO', 'MENU DEL DIA', 'TARTA AL WHISKY',
+                'QUESO A LAS HIERBAS', 'CERVEZA FREE DAMM',
+                // Sin alcohol: la negación gana siempre
+                'CLARA CON LIMON SIN', 'CLARA DE LIMON 0,0', 'CLARA CON LIMON SIN ALCOHOL',
+                'TINTO DE VERANO SIN ALCOHOL', 'CALIMOCHO SIN ALCOHOL', 'MAHOU SIN', 'CAÑA SIN',
+                'CERVEZA SIN', 'CERVEZA S/A', 'CERVEZA S/ALC', 'CERVEZA SIN ALC.', 'HEINEKEN 0.0',
+                'ESTRELLA GALICIA 0,0 TOSTADA', 'CERVEZA 0%', 'CERVEZA 0,0%', 'SAN MIGUEL 0,0',
+                'FREE DAMM', 'CERVEZA ALCOHOL FREE', 'MAHOU SIN 33CL', 'TERCIO SIN', 'AGUA DE VALENCIA SIN ALCOHOL',
+                'VERMUT SIN ALCOHOL', 'MOJITO SIN ALCOHOL', 'GIN TONIC 0,0', 'CERVEZA SIN ALCOHOL SIN GLUTEN',
+                // Platos y comida con nombre de bebida
+                'PLATO COMBINADO', 'PLATO COMBINADO N 3', 'COMBINADO N 3', 'COMBINADO Nº 2', 'COMBINADO 1',
+                'CHORIZO A LA SIDRA', 'MERLUZA A LA SIDRA', 'RIÑONES AL JEREZ', 'CAÑA DE LOMO',
+                'CAÑAS DE CREMA', 'MARGARITA', 'QUESO DE RUEDA', 'CORDERO DE CRIANZA', 'SALMON ROSADO',
+                'ROSQUILLAS DE ANIS', 'JARRA DE LIMONADA', 'COPA DE FRUTAS', 'POLLO AL CAVA',
+                'SOLOMILLO AL PEDRO XIMENEZ', 'CARRILLERA AL VINO TINTO', 'MEJILLONES A LA CERVEZA',
+                'HELADO DE RON CON PASAS', 'VINAGRE DE JEREZ', 'VINAGRE BALSAMICO DE MODENA', 'CREMA CATALANA',
+                'TORTILLA DE CLARAS', 'TORTILLA DE BACALAO', 'CORONA DE CORDERO', 'ACEITE OLIVA 1L',
+                'BOTELLA ACEITE', 'CAÑAS DE HOJALDRE', 'MENU CON VINO', 'MENU DEL DIA CON BEBIDA',
+                'COPA MENSTRUAL', 'AGUA SIN GAS', 'LANGOSTINOS AL CAVA', 'TERCIO MAHOU SIN', 'RADLER SIN',
+                // Objetos de fiesta
+                'COPAS PLASTICO', 'VASOS Y COPAS', 'VASOS DE CHUPITO', 'COPAS DE CRISTAL', 'COPA DESECHABLE',
+                'VASOS DESECHABLES',
+                // Refrescos solos (no tienen ninguna palabra de alcohol)
+                'AGUA', 'AGUA CON GAS', 'BOTELLA DE AGUA', 'JARRA DE AGUA', 'BOTELLIN DE AGUA', 'COCA COLA',
+                'FANTA NARANJA', 'TONICA SCHWEPPES', 'NESTEA', 'AQUARIUS', 'MOSTO', 'GASEOSA',
+                'CAFE CON LECHE', 'CORTADO', 'INFUSION', 'MANZANILLA', 'BATIDO DE CHOCOLATE', 'HORCHATA',
+                'KAS LIMON', 'BITTER KAS', 'RED BULL', 'LIMONADA',
+                // Tapas, menú y supermercado
+                'PATATAS BRAVAS', 'CROQUETAS', 'ENSALADILLA', 'TAPA DE TORTILLA', 'SERVICIO DE PAN',
+                'CUBIERTO', 'ENTRADA', 'UVA BLANCA DE MESA', 'PAN DE PUEBLO', 'PLATANO', 'LECHE ENTERA',
+                'HUEVOS', 'TOMATE FRITO', 'GALLETAS MARIA', 'SALSA BRAVA', 'LOMO DE CERDO',
+                'RACION CALAMARES', 'ENTRECOT', 'MENU', 'Producto sin nombre', 'Diferencia del ticket'];
+  var fallosSi = SI_ALC.filter(function (n) { return !Alcohol.detectar(n); });
+  var fallosNo = NO_ALC.filter(function (n) { return Alcohol.detectar(n); });
+  comprobar('Reconoce ' + SI_ALC.length + ' bebidas con alcohol de tickets reales', !fallosSi.length,
+    fallosSi.length ? 'no detecta: ' + fallosSi.join(', ') : 'todas');
+  comprobar('No marca ' + NO_ALC.length + ' productos que NO llevan alcohol', !fallosNo.length,
+    fallosNo.length ? 'marca por error: ' + fallosNo.join(', ') : 'ninguno');
+  comprobar('La marca a mano manda sobre lo que dice el nombre',
+    Alcohol.lleva({ nombre: 'CERVEZA', alcohol: false }) === false &&
+    Alcohol.lleva({ nombre: 'COMBINADO DE LA CASA ESPECIAL', alcohol: true }) === true);
+
+  // =====================================================================
+  grupo('10d · Tickets reales completos (lector y alcohol)');
+  // =====================================================================
+
+  // Compara el resultado entero del lector con lo esperado. Cada producto es
+  // [nombre, cantidad, precio unitario, total, lleva alcohol, (dudoso)].
+  function revisarTicket(texto, esp) {
+    var p = Parser.analizar(texto);
+    var mal = [];
+    function igual(campo, real, quiero) {
+      if (real !== quiero) mal.push(campo + ': sale ' + json(real) + ', debería ' + json(quiero));
+    }
+    if ('total' in esp) igual('total', p.totalDetectadoCentimos, esp.total);
+    if ('diferencia' in esp) igual('diferencia', p.diferencia, esp.diferencia);
+    if ('cuadra' in esp) igual('cuadra', p.cuadra, esp.cuadra);
+    if ('comercio' in esp) igual('comercio', p.comercio, esp.comercio);
+    if ('fecha' in esp) igual('fecha', p.fecha, esp.fecha);
+    if ('cargos' in esp) {
+      igual('cargos', p.cargos.map(function (c) { return c.tipo + ' ' + c.centimos; }).join(', '),
+        esp.cargos.map(function (c) { return c[0] + ' ' + c[1]; }).join(', '));
+    }
+    if ('arts' in esp) {
+      var reales = p.articulos.map(function (a) {
+        return [a.nombre, a.cantidad, a.precioUnitCentimos, a.totalCentimos, Alcohol.lleva(a), !!a.dudoso];
+      });
+      if (reales.length !== esp.arts.length) {
+        mal.push(reales.length + ' productos en vez de ' + esp.arts.length + ': ' + json(reales));
+      } else {
+        esp.arts.forEach(function (q, k) {
+          var r = reales[k];
+          var ok = r[0] === q[0] && Math.abs(r[1] - q[1]) < 0.0005 && r[2] === q[2] && r[3] === q[3] &&
+                   r[4] === q[4] && (q.length < 6 || r[5] === q[5]);
+          if (!ok) mal.push('producto ' + (k + 1) + ': sale ' + json(r) + ', debería ' + json(q));
+        });
+      }
+    }
+    return { p: p, mal: mal };
+  }
+  function casoTicket(nombre, texto, esp) {
+    var r = revisarTicket(texto, esp);
+    comprobar(nombre, !r.mal.length, r.mal.length ? r.mal.join(' · ')
+      : r.p.articulos.length + ' productos, total ' + r.p.totalDetectadoCentimos);
+    return r.p;
+  }
+
+  // buscar:lector #1 · Alcampo, Eroski, Carrefour: «NOMBRE» y debajo «2 X 3,99 7,98»
+  casoTicket('Alcampo: el nombre de la línea de arriba no se pierde (y la cerveza y el vino llevan 🍷)',
+    'ALCAMPO\nPAN DE MOLDE 1,49\nCERVEZA MAHOU CLASICA PACK 6X33CL\n2 X 3,99 7,98\n' +
+    'VINO TINTO RIOJA CRIANZA\n3 x 5,95 17,85\nTOTAL 27,32\n',
+    { comercio: 'ALCAMPO', total: 2732, diferencia: 0, cuadra: true, cargos: [],
+      arts: [['PAN DE MOLDE', 1, 149, 149, false],
+             ['CERVEZA MAHOU CLASICA PACK 6X33CL', 2, 399, 798, true],
+             ['VINO TINTO RIOJA CRIANZA', 3, 595, 1785, true]] });
+  casoTicket('Línea «2 X 3,99 7,98» sin nombre encima: «Producto sin nombre» y dudoso, nunca «X 3,99»',
+    'ALCAMPO\nPAN 1,00\n2 X 3,99 7,98\nTOTAL 8,98\n',
+    { total: 898, diferencia: 0,
+      arts: [['PAN', 1, 100, 100, false, false], ['Producto sin nombre', 2, 399, 798, false, true]] });
+  casoTicket('«2 X 3,99 7,98» debajo de un producto que ya trae ese total: solo le pone la cantidad',
+    'SUPER\nCERVEZA LATA 7,98\n2 X 3,99 7,98\nTOTAL 7,98\n',
+    { total: 798, diferencia: 0, arts: [['CERVEZA LATA', 2, 399, 798, true]] });
+
+  // buscar:lector #3, #6 y buscar:movil #5 · Mercadona real: cabecera con CIF,
+  // tabla de IVA con su fila TOTAL y bloque del datáfono con «Importe: 11,44 €»
+  casoTicket('Mercadona con tabla de IVA y datáfono: total 11,44, 5 productos y comercio «MERCADONA»',
+    'MERCADONA, S.A. A-46103834\nC/ GRAN VIA 45\n28013 MADRID\nTELEFONO: 915555555\n' +
+    '21/10/2026 13:45 OP: 1234567\nFACTURA SIMPLIFICADA: 2401-012-123456\n' +
+    'Descripción P. Unit Importe\n' +
+    '1 PAN DE PUEBLO 1,35\n2 CERVEZA ESPECIAL LATA 0,55 1,10\n1 VINO TINTO CRIANZA 3,95\n' +
+    '1 PLATANO\n1,234 kg 1,85 €/kg 2,28\n6 CERVEZA SIN ALCOHOL 0,46 2,76\n' +
+    'TOTAL (€) 11,44\nTARJETA BANCARIA 11,44\nIVA BASE IMPONIBLE (€) CUOTA (€)\n' +
+    '4% 1,30 0,05\n10% 2,49 0,25\n21% 6,94 1,46\nTOTAL 10,73 1,76\n' +
+    'TARJ. BANCARIA: **** **** **** 1234\nN.C: 012345678 AUT: 123456\nAID: A0000000031010\n' +
+    'Importe: 11,44 €\nSE ADMITEN DEVOLUCIONES CON TICKET\n',
+    { comercio: 'MERCADONA', fecha: '2026-10-21', total: 1144, diferencia: 0, cuadra: true, cargos: [],
+      arts: [['PAN DE PUEBLO', 1, 135, 135, false],
+             ['CERVEZA ESPECIAL LATA', 2, 55, 110, true],
+             ['VINO TINTO CRIANZA', 1, 395, 395, true],
+             ['PLATANO', 1.234, 185, 228, false],
+             ['CERVEZA SIN ALCOHOL', 6, 46, 276, false]] });
+
+  // buscar:lector #9 · Lidl: «2 x 1,29» debajo, peso sin total, tabla de IVA con letra y «Suma»
+  casoTicket('Lidl: «2 x 1,29», la tabla de IVA y «Suma» no son productos',
+    'LIDL SUPERMERCADOS S.A.U.\nC/ ALCALA 100 MADRID\nEUR\nPan de pueblo 0,99 A\n' +
+    'Cerveza Perlenbacher 2,58 B\n2 x 1,29\nVino tinto Rioja 3,49 B\nPlatano 1,29 A\n' +
+    '0,866 kg x 1,49 EUR/kg\nTotal 8,35\nTarjeta 8,35\nIVA% IVA Base PVP\n' +
+    'A 4% 0,09 2,19 2,28\nB 21% 1,05 5,02 6,07\nSuma 1,14 7,21 8,35\n' +
+    'Con Lidl Plus has ahorrado 0,90 €\n',
+    { comercio: 'LIDL SUPERMERCADOS', total: 835, diferencia: 0, cargos: [],
+      arts: [['Pan de pueblo', 1, 99, 99, false],
+             ['Cerveza Perlenbacher', 2, 129, 258, true],
+             ['Vino tinto Rioja', 1, 349, 349, true],
+             ['Platano', 0.866, 149, 129, false]] });
+  casoTicket('Lidl Plus con importe negativo antes del total sí es un descuento',
+    'LIDL\nLeche entera 1,00 A\nLidl Plus -0,20\nDescuento Lidl Plus -0,10\nTotal 0,70\n',
+    { total: 70, diferencia: 0, cargos: [['descuento', -20], ['descuento', -10]],
+      arts: [['Leche entera', 1, 100, 100, false]] });
+  comprobar('Fila de IVA con letra delante («A 4% …») es IVA, no producto',
+    Parser.clasificar('A 4% 0,09 2,19 2,28') === 'iva', Parser.clasificar('A 4% 0,09 2,19 2,28'));
+
+  // buscar:lector #5 · «MESA», «BAR» y el IVA que ya estaba incluido
+  casoTicket('Bar con IVA incluido: el «VINO DE MESA» es un producto y el IVA no se suma dos veces',
+    'BAR CASA PACO\n4 CAÑA 1,80 7,20\n3 TAPA ENSALADILLA 3,00 9,00\n2 VINO DE MESA 2,00 4,00\n' +
+    'BASE IMPONIBLE 18,36\nIVA 10% 1,84\nTOTAL 20,20\n',
+    { comercio: 'BAR CASA PACO', total: 2020, diferencia: 0, cuadra: true, cargos: [],
+      arts: [['CAÑA', 4, 180, 720, true], ['TAPA ENSALADILLA', 3, 300, 900, false],
+             ['VINO DE MESA', 2, 200, 400, true]] });
+  casoTicket('Si falta una línea, la diferencia que se enseña es la real (no se suma el IVA incluido)',
+    'BAR CASA PACO\n4 CAÑA 1,80 7,20\n3 TAPA ENSALADILLA 3,00 9,00\n' +
+    'BASE IMPONIBLE 18,36\nIVA 10% 1,84\nTOTAL 20,20\n',
+    { total: 2020, diferencia: 400, cuadra: false, cargos: [] });
+  casoTicket('Folio de hotel: la línea «BAR 25,00» es un consumo, no un pago',
+    'HOTEL SOL\nHABITACION 2 NOCHES 120,00\nRESTAURANTE 60,00\nBAR 25,00\nTOTAL 205,00\nTARJETA 205,00\n',
+    { comercio: 'HOTEL SOL', total: 20500, diferencia: 0,
+      arts: [['HABITACION 2 NOCHES', 1, 12000, 12000, false], ['RESTAURANTE', 1, 6000, 6000, false],
+             ['BAR', 1, 2500, 2500, false]] });
+
+  // buscar:lector #8 · palabras de descuento dentro del nombre y resúmenes de ahorro
+  casoTicket('«PACK AHORRO» es un producto y la uva «DE MESA» no se pierde',
+    'SUPERMERCADO\nUVA BLANCA DE MESA 2,35\nCERVEZA PACK AHORRO 12 LATAS 6,99\nPAN 0,90\nTOTAL 10,24\n',
+    { comercio: 'SUPERMERCADO', total: 1024, diferencia: 0, cargos: [],
+      arts: [['UVA BLANCA DE MESA', 1, 235, 235, false],
+             ['CERVEZA PACK AHORRO 12 LATAS', 1, 699, 699, true], ['PAN', 1, 90, 90, false]] });
+  casoTicket('Carrefour: «TOTAL AHORRO» no resta el descuento por segunda vez',
+    'CARREFOUR\n2 ACEITE OLIVA 1L 4,24 8,48\nDESCUENTO 2ª UNIDAD -2,12\n' +
+    'CERVEZA PACK AHORRO 12 LATAS 6,99\nUVA BLANCA DE MESA 2,35\nPAN 0,90\nTOTAL 16,60\n' +
+    'TOTAL AHORRO 2,12\nEFECTIVO 20,00\nCAMBIO 3,40\n',
+    { comercio: 'CARREFOUR', total: 1660, diferencia: 0, cargos: [['descuento', -212]],
+      arts: [['ACEITE OLIVA 1L', 2, 424, 848, false], ['CERVEZA PACK AHORRO 12 LATAS', 1, 699, 699, true],
+             ['UVA BLANCA DE MESA', 1, 235, 235, false], ['PAN', 1, 90, 90, false]] });
+
+  casoTicket('«AHORRO TOTAL -0,50» antes del total tampoco resta otra vez el descuento',
+    'SUPER\nLECHE ENTERA 2,00\nDTO 2ª UNIDAD -0,50\nAHORRO TOTAL -0,50\nTOTAL 1,50\n',
+    { total: 150, diferencia: 0, cargos: [['descuento', -50]], arts: [['LECHE ENTERA', 1, 200, 200, false]] });
+
+  // buscar:lector #6 · después del TOTAL no hay productos (saldo, ahorro, datáfono)
+  casoTicket('Dia: el saldo del club y «HA AHORRADO» no entran como productos',
+    'DIA RETAIL ESPAÑA, S.A.U.\nLECHE ENTERA 1L 0,85\nPAN BARRA 0,45\nCERVEZA DIA PACK 6 2,99\n' +
+    'TOMATE FRITO 1,15\nACEITE GIRASOL 1L 3,26\nTOTAL 8,70\nTARJETA 8,70\n' +
+    'SALDO ACUMULADO CLUB DIA 3,40 €\nHOY HA AHORRADO 0,85 €\n',
+    { comercio: 'DIA RETAIL ESPAÑA', total: 870, diferencia: 0, cargos: [],
+      arts: [['LECHE ENTERA 1L', 1, 85, 85, false], ['PAN BARRA', 1, 45, 45, false],
+             ['CERVEZA DIA PACK 6', 1, 299, 299, true], ['TOMATE FRITO', 1, 115, 115, false],
+             ['ACEITE GIRASOL 1L', 1, 326, 326, false]] });
+
+  // buscar:lector #10 · totales que mencionan el IVA o la propina, y «IMPORTE» suelto
+  casoTicket('«TOTAL (IVA INCLUIDO)» es el total (y el servicio de pan es un producto)',
+    'RESTAURANTE LA BRASA\n2 ENTRECOT 22,00 44,00\n1 BOTELLA RIOJA 18,00\n3 POSTRE CASERO 5,00 15,00\n' +
+    '4 CAFE SOLO 1,50 6,00\n2 SERVICIO DE PAN 1,50 3,00\nTOTAL (IVA INCLUIDO) 86,00\n',
+    { total: 8600, diferencia: 0, cargos: [],
+      arts: [['ENTRECOT', 2, 2200, 4400, false], ['BOTELLA RIOJA', 1, 1800, 1800, true],
+             ['POSTRE CASERO', 3, 500, 1500, false], ['CAFE SOLO', 4, 150, 600, false],
+             ['SERVICIO DE PAN', 2, 150, 300, false]] });
+  casoTicket('«TOTAL CON PROPINA» es el total y la propina se suma una sola vez',
+    'RESTAURANTE EL PATIO\n2 MENU DEL DIA 12,00 24,00\n1 BOTELLA RAMON BILBAO 18,00\n' +
+    'SUBTOTAL 42,00\nPROPINA 10% 4,20\nTOTAL CON PROPINA 46,20\n',
+    { total: 4620, diferencia: 0, cargos: [['propina', 420]],
+      arts: [['MENU DEL DIA', 2, 1200, 2400, false], ['BOTELLA RAMON BILBAO', 1, 1800, 1800, true]] });
+  casoTicket('«IMPORTE: 13,00 €» suelto es el total del bar, no un producto',
+    'MESON EL CRUCE\n2 CERVEZA 2,00 4,00\n1 RACION CALAMARES 9,00\nIMPORTE: 13,00 €\nVISA 13,00\n',
+    { comercio: 'MESON EL CRUCE', total: 1300, diferencia: 0,
+      arts: [['CERVEZA', 2, 200, 400, true], ['RACION CALAMARES', 1, 900, 900, false]] });
+
+  // buscar:lector #4 · un número de 4 cifras delante es parte del nombre («1906»)
+  casoTicket('«1906 RESERVA ESPECIAL» no se lee como 1906 unidades y lleva 🍷',
+    'BAR\n1906 RESERVA ESPECIAL 2,80\n2 1906 2,80 5,60\nTOTAL 8,40\n',
+    { total: 840, diferencia: 0,
+      arts: [['1906 RESERVA ESPECIAL', 1, 280, 280, true], ['1906', 2, 280, 560, true]] });
+
+  // buscar:lector #11 (parte del lector) · la tolerancia solo elige; la diferencia es la real
+  casoTicket('Un céntimo de diferencia no se da por cuadrado: diferencia 1 y cuadra=false',
+    'BAR\n3 CAÑA 1,33 4,00\n1 TAPA 2,00\nTOTAL 6,01\n',
+    { total: 601, diferencia: 1, cuadra: false });
+  casoTicket('Si una opción cuadra exacta y otra por 2 céntimos, gana la exacta',
+    'KIOSCO\nREVISTA 10,00\nIVA 4% 0,02\nTOTAL 10,00\n',
+    { total: 1000, diferencia: 0, cuadra: true, cargos: [] });
+
+  // buscar:movil #5 · comercio: solo las primeras líneas, sin basura; si no hay, null
+  casoTicket('Sin nombre de comercio fiable: null (no la cabecera «Descripción P. Unit Importe»)',
+    'C/ MAYOR 12\nTELEFONO 915555555\nDescripcion P. Unit Importe\nPAN 1,00\nTOTAL 1,00\n',
+    { comercio: null, total: 100 });
+  casoTicket('Texto pegado que empieza por un producto a peso: es producto, no comercio',
+    'PLATANO CANARIAS\n1,234 kg 1,95 €/kg 2,41\nTOTAL 2,41\n',
+    { comercio: null, total: 241, arts: [['PLATANO CANARIAS', 1.234, 195, 241, false]] });
+
+  casoTicket('La dirección de la cabecera no se toma por el nombre de un producto a peso',
+    'FRUTERIA PEPE\nC/ MAYOR 3\n28013 MADRID\n1,234 kg 1,95 €/kg 2,41\nTOTAL 2,41\n',
+    { comercio: 'FRUTERIA PEPE', total: 241, arts: [['Producto a peso', 1.234, 195, 241, false, true]] });
+  casoTicket('Folio con varios TOTAL: si cuadran dos, gana el último («TOTAL CON PROPINA»)',
+    'REST\n2 MENU 12,00 24,00\n1 VINO 18,00\nSUBTOTAL 42,00\nTOTAL 42,00\nPROPINA 4,20\nTOTAL CON PROPINA 46,20\n',
+    { total: 4620, diferencia: 0, cargos: [['propina', 420]] });
+
+  // buscar:movil #7 · Lens copia los nombres en un bloque y los importes en otro
+  casoTicket('Nombres en un bloque y precios en otro (Lens): se emparejan en orden y quedan dudosos',
+    'SUPER TEST\n2 LECHE ENTERA\n1 PAN INTEGRAL\n3 CERVEZA MAHOU\n1 QUESO CURADO\n' +
+    '1,78\n0,85\n3,60\n4,95\nTOTAL 11,18\n',
+    { total: 1118, diferencia: 0,
+      arts: [['LECHE ENTERA', 2, 89, 178, false, true], ['PAN INTEGRAL', 1, 85, 85, false, true],
+             ['CERVEZA MAHOU', 3, 120, 360, true, true], ['QUESO CURADO', 1, 495, 495, false, true]] });
+  casoTicket('Si hay más precios que nombres no se empareja nada (no se inventa)',
+    'SUPER TEST\nLECHE ENTERA\n1,78\n0,85\nTOTAL 2,63\n',
+    { total: 263, arts: [] });
+
+  // buscar:lector #0, #7 y buscar:movil #4 · tickets de bar, sidrería y discoteca
+  casoTicket('Copas con refresco: las 4 mezclas llevan 🍷 y la Coca-Cola sola no',
+    'BAR LA PLAZA\n4 RON CON COCA COLA 7,00 28,00\n3 GINEBRA CON TONICA 8,00 24,00\n' +
+    '2 VINO CON GASEOSA 2,50 5,00\n2 AGUA DE VALENCIA 18,00 36,00\n1 COCA COLA 2,50\nTOTAL 95,50\n',
+    { total: 9550, diferencia: 0,
+      arts: [['RON CON COCA COLA', 4, 700, 2800, true], ['GINEBRA CON TONICA', 3, 800, 2400, true],
+             ['VINO CON GASEOSA', 2, 250, 500, true], ['AGUA DE VALENCIA', 2, 1800, 3600, true],
+             ['COCA COLA', 1, 250, 250, false]] });
+  casoTicket('Bar: el plato combinado y las claras 0,0 no se le quitan a quien no bebe',
+    'BAR EL RINCON\n1 PLATO COMBINADO 9,50\n2 CLARA DE LIMON 0,0 2,00 4,00\n2 CAÑA 1,50 3,00\nTOTAL 16,50\n',
+    { total: 1650, diferencia: 0,
+      arts: [['PLATO COMBINADO', 1, 950, 950, false], ['CLARA DE LIMON 0,0', 2, 200, 400, false],
+             ['CAÑA', 2, 150, 300, true]] });
+  casoTicket('Sidrería: la sidra lleva 🍷 y el chorizo a la sidra no',
+    'SIDRERIA ZAPIAIN\n2 BOTELLA SIDRA 4,50 9,00\n1 CHORIZO A LA SIDRA 7,50\n1 TORTILLA DE BACALAO 8,00\n' +
+    '1 CHULETA 2 KG 70,00\n1 QUESO CON MEMBRILLO 6,00\nTOTAL 100,50\n',
+    { total: 10050, diferencia: 0,
+      arts: [['BOTELLA SIDRA', 2, 450, 900, true], ['CHORIZO A LA SIDRA', 1, 750, 750, false],
+             ['TORTILLA DE BACALAO', 1, 800, 800, false], ['CHULETA 2 KG', 1, 7000, 7000, false],
+             ['QUESO CON MEMBRILLO', 1, 600, 600, false]] });
+  casoTicket('Discoteca: copas y chupitos con 🍷; agua y Red Bull sin',
+    'DISCOTECA LUNA\n2 ENTRADA 15,00 30,00\n3 COPA BALLANTINES CON COLA 10,00 30,00\n' +
+    '2 CHUPITO JAGER 3,00 6,00\n1 AGUA 3,00\n1 RED BULL 4,00\nTOTAL 73,00\n',
+    { total: 7300, diferencia: 0,
+      arts: [['ENTRADA', 2, 1500, 3000, false], ['COPA BALLANTINES CON COLA', 3, 1000, 3000, true],
+             ['CHUPITO JAGER', 2, 300, 600, true], ['AGUA', 1, 300, 300, false],
+             ['RED BULL', 1, 400, 400, false]] });
+  casoTicket('Ticket alemán de las pruebas: la «BIER» lleva 🍷 (lector #4)',
+    'BIER          4,50\nBREZEL        2,30\nSUMME         6,80\nMWST 19%      1,09\nBAR           10,00\nRÜCKGELD      3,20\n',
+    { total: 680, arts: [['BIER', 1, 450, 450, true], ['BREZEL', 1, 230, 230, false]] });
+
+  // Orden de las reglas del detector (decisión tomada)
+  comprobar('La negación gana a SIEMPRE: «TINTO DE VERANO SIN ALCOHOL» y «CLARA CON LIMON SIN» no llevan 🍷',
+    !Alcohol.detectar('TINTO DE VERANO SIN ALCOHOL') && !Alcohol.detectar('CLARA CON LIMON SIN') &&
+    Alcohol.detectar('TINTO DE VERANO') && Alcohol.detectar('CLARA CON LIMON'));
+  comprobar('«SIN» solo niega si cierra el nombre: «MAHOU SIN» no, «MAHOU SIN GLUTEN» sí',
+    !Alcohol.detectar('MAHOU SIN') && Alcohol.detectar('MAHOU SIN GLUTEN') &&
+    Alcohol.detectar('CERVEZA SIN SULFITOS') && Alcohol.detectar('CERVEZA SIN AZUCAR') &&
+    Alcohol.detectar('CERVEZA SIN LACTOSA'));
+  comprobar('«5,0%» no se confunde con «0%»',
+    Alcohol.detectar('CERVEZA 5,0%') && !Alcohol.detectar('CERVEZA 0%'));
+  comprobar('_normalizar sigue existiendo', typeof Alcohol._normalizar === 'function');
+
+  // Revisión adversarial del frente C. Casos de tickets reales que se le
+  // escapaban al detector y al lector después de la ronda anterior.
+  var SI_ALC2 = ['CREMA ORUJO', 'CHUPITO DE CREMA', 'CHUPITO CREMA', 'CHUPITOS DE CREMA', 'CREMA DE LICOR',
+                 'CREMA WHISKY', 'CHUPITO CREMA DE ORUJO', 'COMBINADO DE RON', 'COPA DE RON', 'COPA CON HIELO',
+                 'BOTELLA DE VINO', 'JARRA', 'BOTELLA'];
+  var NO_ALC2 = [// Agua de marca en botella: la BOTELLA sola cuenta como alcohol, pero no si dice qué agua es
+                 'BOTELLA SOLAN DE CABRAS', 'BOTELLA LANJARON', 'BOTELLA FONT VELLA', 'BOTELLIN BEZOYA',
+                 'BOTELLA VICHY CATALAN', 'BOTELLA AGUA CON GAS', 'JARRA DE HIELO', 'JARRA DE CASERA',
+                 'COPA DE AGUA',
+                 // «Combinado» de comida en un bar de tapas
+                 'COMBINADO DE IBERICOS', 'COMBINADO DE QUESOS', 'COMBINADO DE EMBUTIDOS', 'COMBINADO IBERICO',
+                 'COMBINADO DE MARISCO',
+                 // Comida con nombre de bebida
+                 'PONCHE SEGOVIANO', 'UVA MOSCATEL', 'RUEDA DE QUESO', 'CAÑA DE CABRA', 'VIEIRAS AL ALBARIÑO',
+                 'ANIS VERDE', 'CHORIZO A LA SIDRA',
+                 // «SIN ALCOHOL» cortado por el ancho del ticket, o escrito «0'0»
+                 'CERVEZA SIN ALCOH', 'CERV SIN ALCOHO', 'CERVEZA S/ALCOH', 'CERVEZA SINALCOHOL',
+                 'MAHOU 0\'0', 'CERVEZA 0´0', 'VINO DESALCOHOLIZADO'];
+  SI_ALC2.push('CERVEZA SIN GLU', 'CERVEZA SIN GLUT.', 'CERVEZA SIN FILT', 'CERVEZA 10,0%');
+  SI_ALC2.push('VINO Y QUESO', 'TABLA DE QUESOS Y COPA DE VINO', 'CAÑA Y PINCHO DE CHORIZO');
+  var fallosSi2 = SI_ALC2.filter(function (n) { return !Alcohol.detectar(n); });
+  var fallosNo2 = NO_ALC2.filter(function (n) { return Alcohol.detectar(n); });
+  comprobar('Cremas de orujo y chupitos de crema llevan 🍷 (la palabra CREMA no los salva)', !fallosSi2.length,
+    fallosSi2.length ? 'no detecta: ' + fallosSi2.join(', ') : 'todas');
+  comprobar('Agua de marca en botella, combinados de comida, platos y «sin alcohol» cortado no llevan 🍷', !fallosNo2.length,
+    fallosNo2.length ? 'marca por error: ' + fallosNo2.join(', ') : 'ninguno');
+
+  casoTicket('«TOTAL COMIDA» a mitad del ticket no corta los productos ni cuadra en silencio',
+    'RESTAURANTE\n2 MENU 12,00 24,00\nTOTAL COMIDA 24,00\n2 VINO 3,00 6,00\nTOTAL BEBIDA 6,00\nTOTAL 30,00\n',
+    { total: 3000, diferencia: 0, cuadra: true, cargos: [],
+      arts: [['MENU', 2, 1200, 2400, false], ['VINO', 2, 300, 600, true]] });
+  casoTicket('…y si el único total es el de una sección («TOTAL RESTAURANTE»), vale como total',
+    'HOTEL SOL\n2 MENU 12,00 24,00\n2 VINO 3,00 6,00\nTOTAL RESTAURANTE 30,00\n',
+    { total: 3000, diferencia: 0, cuadra: true });
+  casoTicket('Lens sin comercio delante (escenario de buscar:movil #7): se emparejan los 4',
+    '2 LECHE ENTERA\n1 PAN INTEGRAL\n3 CERVEZA MAHOU\n1 QUESO CURADO\n1,78\n0,85\n3,60\n4,95\nTOTAL 11,18\n',
+    { total: 1118, diferencia: 0, comercio: null,
+      arts: [['LECHE ENTERA', 2, 89, 178, false, true], ['PAN INTEGRAL', 1, 85, 85, false, true],
+             ['CERVEZA MAHOU', 3, 120, 360, true, true], ['QUESO CURADO', 1, 495, 495, false, true]] });
+
+  // @@ PRUEBAS-LECTOR: las regresiones del lector y del detector de alcohol van justo encima de esta línea @@
+
+  // =====================================================================
+  grupo('Regresiones: totales del ticket (validarTicket)');
+  // =====================================================================
+  (function () {
+    function vt(lineas, declarado) {
+      return Calculo.validarTicket({
+        articulos: lineas.map(function (c, i) { return { id: 'l' + i, totalCentimos: c }; }),
+        cargos: [], totalDetectadoCentimos: declarado
+      });
+    }
+    var exacto = vt([600, 1], 601);
+    comprobar('validarTicket: solo cuadra con diferencia 0', exacto.cuadra && !exacto.redondeo && exacto.diferencia === 0,
+      json(exacto));
+    var uno = vt([600], 601), dos = vt([600], 598), tres = vt([600], 603);
+    comprobar('validarTicket: 1 céntimo no cuadra y es redondeo', !uno.cuadra && uno.redondeo === true, json(uno));
+    comprobar('validarTicket: 2 céntimos (de menos) no cuadra y es redondeo', !dos.cuadra && dos.redondeo === true &&
+      dos.diferencia === -2, json(dos));
+    comprobar('validarTicket: 3 céntimos ya no es redondeo', !tres.cuadra && tres.redondeo === false, json(tres));
+    var sin = vt([600], null);
+    comprobar('validarTicket: sin total impreso no hay nada que comparar', sin.cuadra && !sin.redondeo && sin.declarado === null,
+      json(sin));
+    // El caso del lector: «3 CAÑA 4,00 / 1 TAPA 2,00 / TOTAL 6,01» se guarda por lo pagado
+    var t601 = { articulos: [{ id: 'c', totalCentimos: 400, asignaciones: { a: 1, b: 1 } },
+                             { id: 't', totalCentimos: 200, asignaciones: { a: 1 } }], cargos: [], totalDetectadoCentimos: 601 };
+    var r601 = Calculo.repartirTicket(t601, ['a', 'b'], 601);
+    comprobar('Con redondeo, repartir por el total impreso suma exactamente lo pagado (6,01 €)',
+      r601.total === 601 && suma(r601.porPersona) === 601, json(r601.porPersona));
+  })();
+
+  // @@ PRUEBAS-CALCULO: las regresiones del motor de cálculo van justo encima de esta línea @@
+
+  // =====================================================================
+  grupo('11 · Generador de códigos QR');
+  // =====================================================================
+
+  // Aritmética de Galois: los polinomios generadores están tabulados en la
+  // norma, así que se comparan con la tabla oficial.
+  function exponentesDe(gen) {
+    return gen.map(function (c) { return QR._LOG[c]; }).join(',');
+  }
+  comprobar('Polinomio generador de grado 7 igual al de la norma',
+    exponentesDe(QR._generador(7)) === '0,87,229,146,149,238,102,21',
+    exponentesDe(QR._generador(7)));
+  comprobar('Polinomio generador de grado 10 igual al de la norma',
+    exponentesDe(QR._generador(10)) === '0,251,67,46,61,118,70,64,94,32,45',
+    exponentesDe(QR._generador(10)));
+  comprobar('Polinomio generador de grado 15 igual al de la norma',
+    exponentesDe(QR._generador(15)) ===
+      '0,8,183,61,91,202,37,51,58,58,237,140,124,5,99,105',
+    exponentesDe(QR._generador(15)));
+
+  // Información de formato: tabla oficial para nivel L, máscaras 0 a 7
+  var FORMATO_L = [
+    '111011111000100', '111001011110011', '111110110101010', '111100010011101',
+    '110011000101111', '110001100011000', '110110001000001', '110100101110110'
+  ];
+  var formatosOK = true, primerFallo = '';
+  for (var mk = 0; mk < 8; mk++) {
+    var bits = QR._bch15((0x01 << 3) | mk).toString(2);
+    while (bits.length < 15) bits = '0' + bits;
+    if (bits !== FORMATO_L[mk]) {
+      formatosOK = false;
+      primerFallo = 'máscara ' + mk + ': ' + bits + ' ≠ ' + FORMATO_L[mk];
+      break;
+    }
+  }
+  comprobar('Información de formato (nivel L, 8 máscaras) igual a la tabla oficial',
+    formatosOK, primerFallo || '8/8 correctas');
+
+  // Información de versión: valores oficiales
+  comprobar('Información de versión 7 = 0x07C94', QR._bch18(7) === 0x07C94,
+    '0x' + QR._bch18(7).toString(16).toUpperCase());
+  comprobar('Información de versión 10 = 0x0A4D3', QR._bch18(10) === 0x0A4D3,
+    '0x' + QR._bch18(10).toString(16).toUpperCase());
+  // v20 en la norma es 010100100110100110 = 0x149A6
+  comprobar('Información de versión 20 = 0x149A6', QR._bch18(20) === 0x149A6,
+    '0x' + QR._bch18(20).toString(16).toUpperCase());
+
+  // Estructura de la matriz
+  var qr1 = QR.generar('HOLA');
+  comprobar('«HOLA» cabe en la versión 1 (21x21)',
+    qr1 && qr1.version === 1 && qr1.tamano === 21,
+    qr1 ? 'v' + qr1.version + ' · ' + qr1.tamano + 'x' + qr1.tamano : 'null');
+
+  function finderOK(m, f, c) {
+    // Anillo exterior oscuro, anillo interior claro, centro oscuro
+    for (var i = 0; i < 7; i++) {
+      if (m[f][c + i] !== 1 || m[f + 6][c + i] !== 1) return false;
+      if (m[f + i][c] !== 1 || m[f + i][c + 6] !== 1) return false;
+    }
+    if (m[f + 1][c + 1] !== 0 || m[f + 1][c + 5] !== 0) return false;
+    for (i = 2; i <= 4; i++) for (var j = 2; j <= 4; j++) if (m[f + i][c + j] !== 1) return false;
+    return true;
+  }
+  comprobar('Los tres localizadores están bien formados',
+    qr1 && finderOK(qr1.matriz, 0, 0) &&
+    finderOK(qr1.matriz, 0, qr1.tamano - 7) &&
+    finderOK(qr1.matriz, qr1.tamano - 7, 0));
+
+  comprobar('El patrón de sincronismo alterna correctamente',
+    (function () {
+      var m = qr1.matriz;
+      for (var i = 8; i < qr1.tamano - 8; i++) {
+        if (m[6][i] !== (i % 2 === 0 ? 1 : 0)) return false;
+        if (m[i][6] !== (i % 2 === 0 ? 1 : 0)) return false;
+      }
+      return true;
+    })());
+
+  comprobar('El módulo oscuro obligatorio está puesto',
+    qr1.matriz[qr1.tamano - 8][8] === 1);
+
+  comprobar('La información de formato de la matriz coincide con la máscara elegida',
+    (function () {
+      var m = qr1.matriz, leidos = '';
+      for (var i = 0; i <= 5; i++) leidos = m[i][8] + leidos;
+      leidos = m[7][8] + leidos;
+      leidos = m[8][8] + leidos;
+      leidos = m[8][7] + leidos;
+      for (i = 9; i <= 14; i++) leidos = m[8][14 - i] + leidos;
+      return leidos === FORMATO_L[qr1.mascara];
+    })(), 'máscara elegida: ' + qr1.mascara);
+
+  // Versiones y capacidad
+  var qrGrande = QR.generar(new Array(500).join('a'));
+  comprobar('Un texto de 499 caracteres sube de versión y sigue siendo cuadrado',
+    qrGrande && qrGrande.tamano === qrGrande.version * 4 + 17 && qrGrande.version > 10,
+    qrGrande ? 'v' + qrGrande.version : 'null');
+
+  comprobar('Se avisa (null) cuando el texto no cabe',
+    QR.generar(new Array(QR.capacidadMaxima() + 200).join('x')) === null);
+
+  comprobar('Capacidad máxima anunciada por encima de 800 bytes',
+    QR.capacidadMaxima() > 800, QR.capacidadMaxima() + ' bytes');
+
+  comprobar('Los acentos y el euro no rompen el QR',
+    QR.generar('Cañón 12,50 € ñÑáé') !== null);
+
+  var qrCorto = QR.generar('a');
+  var oscuros = 0;
+  for (var qi = 0; qi < qrCorto.tamano; qi++) {
+    for (var qj = 0; qj < qrCorto.tamano; qj++) oscuros += qrCorto.matriz[qi][qj];
+  }
+  var pctOscuros = oscuros / (qrCorto.tamano * qrCorto.tamano);
+  comprobar('El equilibrio claro/oscuro queda entre el 35 % y el 65 %',
+    pctOscuros > 0.35 && pctOscuros < 0.65, (pctOscuros * 100).toFixed(1) + ' %');
+
+  // =====================================================================
+  // Pruebas asíncronas (compresión de enlaces)
+  // =====================================================================
+  grupo('12 · Compartir por enlace');
+
+  var pendientes = [];
+
+  var objetoPrueba = {
+    formato: 'gastos-compartidos',
+    version: 1,
+    grupos: [{ id: 'gr1', nombre: 'Viaje a Lisboa ñ á', emoji: '🏖️', divisaBase: 'EUR',
+               participantes: [{ id: 'p1', nombre: 'Ana' }, { id: 'p2', nombre: 'Bruño' }] }],
+    gastos: [gasto({ id: 'x9', titulo: 'Cena de 12,50 €', totalCentimos: 1250,
+                     pagadores: [{ participanteId: 'p1', centimos: 1250 }],
+                     reparto: { modo: 'iguales', participantes: ['p1', 'p2'] } })]
+  };
+
+  pendientes.push(
+    Compartir.comprimir(objetoPrueba)
+      .then(function (carga) {
+        comprobar('El enlace usa caracteres seguros para una URL',
+          /^[zj][A-Za-z0-9_-]*$/.test(carga), carga.slice(0, 40) + '…');
+        var plano = JSON.stringify(objetoPrueba).length;
+        comprobar('El enlace comprimido ocupa menos que el JSON en claro',
+          carga.length < plano, carga.length + ' vs ' + plano + ' caracteres');
+        return Compartir.descomprimir(carga);
+      })
+      .then(function (vuelta) {
+        comprobar('Ida y vuelta del enlace: los datos llegan idénticos',
+          JSON.stringify(vuelta) === JSON.stringify(objetoPrueba));
+        comprobar('Los acentos y emojis sobreviven al viaje',
+          vuelta.grupos[0].nombre === 'Viaje a Lisboa ñ á' && vuelta.grupos[0].emoji === '🏖️',
+          vuelta.grupos[0].nombre + ' ' + vuelta.grupos[0].emoji);
+      })
+      .catch(function (err) {
+        comprobar('Ida y vuelta del enlace', false, err.message);
+      })
+  );
+
+  pendientes.push(
+    Compartir.descomprimir('zEsToNoEsValido!!')
+      .then(function () { comprobar('Un enlace corrupto se rechaza', false, 'no ha fallado'); })
+      .catch(function () { comprobar('Un enlace corrupto se rechaza limpiamente', true); })
+  );
+
+  // =====================================================================
+  function resumir() {
+    var res = document.getElementById('resumen');
+    var total = totales.ok + totales.mal;
+    if (totales.mal === 0) {
+      res.className = 'aviso aviso--ok';
+      res.textContent = '✅ ' + totales.ok + ' de ' + total + ' pruebas correctas. Las cuentas cuadran.';
+    } else {
+      res.className = 'aviso aviso--error';
+      res.textContent = '❌ ' + totales.mal + ' fallo(s) de ' + total + ' pruebas.';
+    }
+    document.body.setAttribute('data-pruebas-listas', '1');
+    console.log('Pruebas:', totales);
+  }
+
+  Promise.all(pendientes).then(resumir).catch(resumir);
+})();
+</script>
+</body>
+</html>

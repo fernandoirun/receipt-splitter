@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Prueba real del OCR</title>
+<link rel="stylesheet" href="css/estilo.css">
+<style>#app{max-width:900px;padding:20px}canvas{border:1px solid #999;max-width:340px}</style>
+</head>
+<body>
+<div id="app">
+  <h1>Prueba real del lector de tickets</h1>
+  <p class="mini">Se genera un ticket del que conocemos la verdad exacta, se pasa por todo el
+  proceso (preproceso → Tesseract → parser) y se mide cuánto acierta.</p>
+  <div id="estado" class="aviso aviso--info">Arrancando…</div>
+  <div class="fila-flex" style="align-items:flex-start;gap:16px">
+    <div><h3>Limpio</h3><canvas id="c1"></canvas></div>
+    <div><h3>Degradado</h3><canvas id="c2"></canvas></div>
+  </div>
+  <div id="salida"></div>
+</div>
+
+<script src="js/util.js"></script>
+<script src="js/calculo.js"></script>
+<script src="js/categorias.js"></script>
+<script src="js/divisas.js"></script>
+<script src="js/modelo.js"></script>
+<script src="js/parser-ticket.js"></script>
+<script src="js/ocr.js"></script>
+
+<script>
+(function () {
+  'use strict';
+
+  // Modo lectura: solo saca por el título lo que dejó la ejecución anterior.
+  if (location.search.indexOf('leer=1') >= 0) {
+    document.title = 'RESULTADO ' + (localStorage.getItem('ocr_resultado') || '(todavía nada)');
+    document.getElementById('estado').textContent =
+      localStorage.getItem('ocr_resultado') || 'Todavía no hay resultado guardado.';
+    var crudo = document.createElement('pre');
+    crudo.id = 'crudo';
+    crudo.style.cssText = 'white-space:pre-wrap;font-size:11px;background:#0003;padding:10px';
+    crudo.textContent =
+      '=== LIMPIO ===\n' + (localStorage.getItem('ocr_texto_limpio') || '(nada)') +
+      '\n\n=== DEGRADADO ===\n' + (localStorage.getItem('ocr_texto_degradado') || '(nada)');
+    document.getElementById('salida').appendChild(crudo);
+    var im = localStorage.getItem('ocr_previa_degradado');
+    if (im) {
+      var img = new Image();
+      img.src = im;
+      img.style.maxWidth = '360px';
+      document.getElementById('salida').appendChild(img);
+    }
+    return;
+  }
+
+  // ---- La verdad conocida ----
+  var LINEAS = [
+    'MERCADONA S.A.',
+    'C/ MAYOR 12  MADRID',
+    '09/09/2025 18:42  OP: 2841',
+    '--------------------------------',
+    '2 LECHE ENTERA    0,89     1,78',
+    '1 PAN INTEGRAL             0,85',
+    '3 CERVEZA MAHOU   1,20     3,60',
+    '1 QUESO CURADO             4,95',
+    '2 TOMATE RAMA     1,45     2,90',
+    '1 ACEITE OLIVA             9,95',
+    '--------------------------------',
+    'TOTAL                     24,03',
+    'TARJETA BANCARIA          24,03',
+    'GRACIAS POR SU COMPRA'
+  ];
+
+  var VERDAD = {
+    articulos: [
+      { nombre: 'LECHE ENTERA', cantidad: 2, total: 178 },
+      { nombre: 'PAN INTEGRAL', cantidad: 1, total: 85 },
+      { nombre: 'CERVEZA MAHOU', cantidad: 3, total: 360 },
+      { nombre: 'QUESO CURADO', cantidad: 1, total: 495 },
+      { nombre: 'TOMATE RAMA', cantidad: 2, total: 290 },
+      { nombre: 'ACEITE OLIVA', cantidad: 1, total: 995 }
+    ],
+    total: 2403
+  };
+
+  function dibujar(canvas, degradar) {
+    var W = 720, H = 40 + LINEAS.length * 42 + 40;
+    canvas.width = W;
+    canvas.height = H;
+    var ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.save();
+    if (degradar) {
+      // Una foto real nunca sale perfecta: se inclina un poco el papel
+      ctx.translate(W / 2, H / 2);
+      ctx.rotate(-1.6 * Math.PI / 180);
+      ctx.translate(-W / 2, -H / 2);
+    }
+    ctx.fillStyle = '#111';
+    ctx.font = '28px "Courier New", monospace';
+    ctx.textBaseline = 'top';
+    for (var i = 0; i < LINEAS.length; i++) {
+      ctx.fillText(LINEAS[i], 34, 30 + i * 42);
+    }
+    ctx.restore();
+
+    if (degradar) {
+      // Sombra de la mano en un lado y algo de grano
+      var grad = ctx.createLinearGradient(0, 0, W, H);
+      grad.addColorStop(0, 'rgba(0,0,0,0)');
+      grad.addColorStop(1, 'rgba(0,0,0,0.30)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+
+      var d = ctx.getImageData(0, 0, W, H);
+      for (var p = 0; p < d.data.length; p += 4) {
+        var r = (Math.random() - 0.5) * 46;
+        d.data[p] += r; d.data[p + 1] += r; d.data[p + 2] += r;
+      }
+      ctx.putImageData(d, 0, 0);
+    }
+    return canvas;
+  }
+
+  function comparar(ticket) {
+    var aciertosNombre = 0, aciertosImporte = 0, aciertosCantidad = 0;
+    var detalles = [];
+
+    for (var i = 0; i < VERDAD.articulos.length; i++) {
+      var v = VERDAD.articulos[i];
+      var mejor = null, mejorPuntos = -1;
+      for (var j = 0; j < ticket.articulos.length; j++) {
+        var a = ticket.articulos[j];
+        var pts = parecido(Util.normalizar(v.nombre), Util.normalizar(a.nombre));
+        if (a.totalCentimos === v.total) pts += 0.5;
+        if (pts > mejorPuntos) { mejorPuntos = pts; mejor = a; }
+      }
+      var okNombre = mejor && parecido(Util.normalizar(v.nombre), Util.normalizar(mejor.nombre)) > 0.8;
+      var okImporte = mejor && mejor.totalCentimos === v.total;
+      var okCant = mejor && Math.abs((mejor.cantidad || 1) - v.cantidad) < 0.01;
+      if (okNombre) aciertosNombre++;
+      if (okImporte) aciertosImporte++;
+      if (okCant) aciertosCantidad++;
+      detalles.push({
+        esperado: v.nombre + ' ×' + v.cantidad + ' = ' + Util.dineroPlano(v.total),
+        leido: mejor ? (mejor.nombre + ' ×' + mejor.cantidad + ' = ' +
+               Util.dineroPlano(mejor.totalCentimos)) : '(no encontrado)',
+        okNombre: okNombre, okImporte: okImporte, okCant: okCant
+      });
+    }
+
+    return {
+      lineasLeidas: ticket.articulos.length,
+      lineasEsperadas: VERDAD.articulos.length,
+      nombres: aciertosNombre,
+      importes: aciertosImporte,
+      cantidades: aciertosCantidad,
+      totalDetectado: ticket.totalDetectadoCentimos,
+      totalCorrecto: ticket.totalDetectadoCentimos === VERDAD.total,
+      sumaArticulos: Calculo.sumaArticulos(ticket),
+      cuadra: Calculo.sumaArticulos(ticket) === VERDAD.total,
+      detalles: detalles
+    };
+  }
+
+  /** Parecido entre dos cadenas, 0 a 1 (distancia de edición normalizada). */
+  function parecido(a, b) {
+    if (a === b) return 1;
+    if (!a.length || !b.length) return 0;
+    var m = a.length, n = b.length;
+    var fila = [];
+    for (var j = 0; j <= n; j++) fila[j] = j;
+    for (var i = 1; i <= m; i++) {
+      var ant = fila[0];
+      fila[0] = i;
+      for (j = 1; j <= n; j++) {
+        var tmp = fila[j];
+        fila[j] = Math.min(fila[j] + 1, fila[j - 1] + 1,
+                           ant + (a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1));
+        ant = tmp;
+      }
+    }
+    return 1 - fila[n] / Math.max(m, n);
+  }
+
+  function pintarResultado(titulo, r, ms) {
+    var d = document.createElement('div');
+    var pct = Math.round((r.nombres + r.importes) / (r.lineasEsperadas * 2) * 100);
+    d.innerHTML = '<h2 class="mt-3">' + titulo + '</h2>' +
+      '<div class="aviso aviso--' + (pct >= 80 ? 'ok' : (pct >= 50 ? 'atencion' : 'error')) + '">' +
+      '<div><b>Acierto global: ' + pct + ' %</b><br>' +
+      'Líneas: ' + r.lineasLeidas + ' de ' + r.lineasEsperadas + ' · ' +
+      'nombres: ' + r.nombres + '/' + r.lineasEsperadas + ' · ' +
+      'importes: ' + r.importes + '/' + r.lineasEsperadas + ' · ' +
+      'cantidades: ' + r.cantidades + '/' + r.lineasEsperadas + '<br>' +
+      'Total del ticket: ' + (r.totalCorrecto ? 'correcto ✓' : 'mal (' +
+        Util.dineroPlano(r.totalDetectado || 0) + ' en vez de 24,03)') + ' · ' +
+      'las líneas suman ' + Util.dineroPlano(r.sumaArticulos) +
+      (r.cuadra ? ' (cuadra ✓)' : ' (no cuadra)') + '<br>' +
+      'Tiempo: ' + Math.round(ms / 100) / 10 + ' s</div></div>' +
+      '<table style="width:100%;font-size:12px;font-family:ui-monospace,monospace;border-collapse:collapse">' +
+      r.detalles.map(function (x) {
+        return '<tr><td style="padding:3px;border-bottom:1px solid #ccc3">' +
+          Util.esc(x.esperado) + '</td><td style="padding:3px;border-bottom:1px solid #ccc3">' +
+          (x.okNombre ? '✅' : '❌') + (x.okImporte ? '💶' : '⚠️') + ' ' +
+          Util.esc(x.leido) + '</td></tr>';
+      }).join('') + '</table>';
+    document.getElementById('salida').appendChild(d);
+    return pct;
+  }
+
+  var estado = document.getElementById('estado');
+  var resumen = {};
+
+  function correr(canvas, titulo, clave) {
+    estado.textContent = 'Leyendo el ticket ' + titulo.toLowerCase() + '…';
+    var t0 = Date.now();
+    return Ocr.leerTicket(canvas.toDataURL('image/png'), {
+      alProgreso: function (f, t) { estado.textContent = titulo + ': ' + t + ' ' + Math.round(f * 100) + '%'; },
+      alPrevia: function (c) {
+        try {
+          localStorage.setItem('ocr_previa_' + clave, c.toDataURL('image/jpeg', 0.6));
+          if (c._binarizacionDescartada !== undefined) {
+            localStorage.setItem('ocr_binariza_' + clave, String(c._binarizacionDescartada));
+          }
+        } catch (x) {}
+      }
+    }).then(function (res) {
+      try { localStorage.setItem('ocr_texto_' + clave, res.ocr.texto || '(vacío)'); } catch (x) {}
+      var r = comparar(res.ticket);
+      resumen[clave] = pintarResultado(titulo, r, Date.now() - t0);
+      resumen[clave + '_lineas'] = r.lineasLeidas;
+      resumen[clave + '_total'] = r.totalCorrecto ? 'ok' : 'mal';
+    }).catch(function (err) {
+      estado.className = 'aviso aviso--error';
+      estado.textContent = 'ERROR: ' + err.message;
+      resumen[clave] = -1;
+      resumen.error = err.message;
+    });
+  }
+
+  var c1 = dibujar(document.getElementById('c1'), false);
+  var c2 = dibujar(document.getElementById('c2'), true);
+
+  correr(c1, 'Limpio', 'limpio')
+    .then(function () { return correr(c2, 'Degradado', 'degradado'); })
+    .then(function () {
+      estado.className = 'aviso aviso--ok';
+      estado.textContent = 'Terminado.';
+      document.title = 'RESULTADO ' + JSON.stringify(resumen);
+      document.body.setAttribute('data-ocr-listo', '1');
+      // Se guarda para poder leerlo en una segunda ejecución del navegador
+      try { localStorage.setItem('ocr_resultado', JSON.stringify(resumen)); } catch (x) {}
+      // Solo en modo automático se cierra sola (se usa desde la consola)
+      if (location.search.indexOf('auto=1') >= 0) {
+        setTimeout(function () { try { window.close(); } catch (x) {} }, 400);
+      }
+    });
+})();
+</script>
+</body>
+</html>
